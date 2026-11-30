@@ -148,6 +148,20 @@ describe("只读账本与跨项目快照", () => {
     assert.ok(result.warnings.every((warning) => typeof warning.code === "string"));
   });
 
+  test("时间线把非数组失败字段归一为空数组，避免页面按数组处理时抛错", () => {
+    const repo = setup({ install: false });
+    useEnv(repo.env, { HARNESS_DATA_DIR: repo.env.HARNESS_DATA_DIR });
+    registerProject(repo.root);
+    writeLedger(repo, [
+      { id: "golden-1", at: "2026-11-20T00:00:00.000Z", event: "golden", failed: 0 },
+      { id: "verify-1", at: "2026-11-21T00:00:00.000Z", event: "verify", tree: "t1", status: "failed", failed: ["lint"] },
+    ]);
+    const snapshot = buildSnapshot({ days: 30, now: Date.parse("2026-11-30T00:00:00.000Z") });
+    const events = snapshot.projects[0].recentEvents;
+    assert.deepEqual(events.find((event) => event.event === "golden").failed, []);
+    assert.deepEqual(events.find((event) => event.event === "verify").failed, ["lint"]);
+  });
+
   test("跨项目相同 tree 分开计算，先取完整历史首验再套滚动窗口", () => {
     const first = setup();
     const second = setup();

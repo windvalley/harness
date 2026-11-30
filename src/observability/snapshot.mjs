@@ -33,7 +33,7 @@ function eventTimeline(events) {
     checkId: event.checkId ?? null,
     rule: event.rule ?? null,
     client: event.client ?? null,
-    failed: event.failed ?? [],
+    failed: Array.isArray(event.failed) ? event.failed : [],
     harnessVersion: event.harnessVersion ?? null,
   }));
 }
