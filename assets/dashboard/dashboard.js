@@ -688,9 +688,135 @@ function renderProjects(snapshot) {
   applyProjectFilter();
 }
 
+// 每日热力图
+const HEAT_LABELS = { verify: "正式验证", review: "正式评审", merge: "本地合并", "submit.ready": "PR 就绪", "policy.deny": "策略拒绝", "escalate.open": "上报" };
+
+function heatLevel(count, max) {
+  if (count === null || count === undefined) return "none";
+  if (count <= 0 || max <= 0) return "0";
+  const ratio = count / max;
+  return ratio <= 0.25 ? "1" : ratio <= 0.5 ? "2" : ratio <= 0.75 ? "3" : "4";
+}
+
+function drawHeatmap(width, data) {
+  const allDays = data?.days ?? [];
+  const types = data?.types ?? [];
+  const m = { top: 4, left: width < 520 ? 64 : 76, right: 8, bottom: 26 };
+  const rowH = 20;
+  const rowGap = 3;
+  const height = m.top + types.length * (rowH + rowGap) + m.bottom;
+  const svg = node("svg", { class: "chart", width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "每日流程事件热力图，可用方向键在格子间移动，完整数据见下方表格" });
+  const plotW = Math.max(40, width - m.left - m.right);
+  // 每格至少 7px，窄屏放不下时只画最近的日期，完整数据留给下方表格
+  const days = allDays.slice(-Math.max(1, Math.floor(plotW / 7)));
+  const note = $("heatmap-note");
+  note.hidden = days.length === allDays.length;
+  note.textContent = `当前宽度只显示最近 ${days.length} 天，共 ${allDays.length} 天，完整数据见下方表格。`;
+  const step = Math.min(plotW / Math.max(1, days.length), 38);
+  const cellW = Math.max(2, step - 2);
+  const owner = {};
+  const cells = [];
+  let current = null;
+  const release = () => {
+    current?.classList.remove("active");
+    current = null;
+    hideTooltip(owner);
+  };
+  const reveal = (cell, entry, x, y) => {
+    if (current !== cell) current?.classList.remove("active");
+    current = cell;
+    cell.classList.add("active");
+    const rows = entry.counts
+      ? types.map((type) => ({ label: HEAT_LABELS[type] ?? type, value: `${entry.counts[type]} 次`, cls: "s1" }))
+      : [{ label: "当日没有任何记录", value: "无数据", cls: "" }];
+    showTooltip(`${entry.date}（UTC）`, rows, x, y, owner);
+  };
+  types.forEach((type, row) => {
+    const y = m.top + row * (rowH + rowGap);
+    const name = HEAT_LABELS[type] ?? type;
+    const max = Math.max(0, ...days.map((entry) => entry.counts?.[type] ?? 0));
+    svg.append(node("text", { x: m.left - 10, y: y + rowH / 2 + 4, "text-anchor": "end" }, [text(name)]));
+    days.forEach((entry, col) => {
+      const count = entry.counts ? entry.counts[type] : null;
+      const cell = node("rect", {
+        class: `heat-cell heat-${heatLevel(count, max)}`,
+        x: m.left + col * step,
+        y,
+        width: cellW,
+        height: rowH,
+        rx: Math.min(4, cellW / 2),
+        tabindex: row === 0 && col === days.length - 1 ? "0" : "-1",
+        "aria-label": count === null ? `${entry.date} ${name} 当日没有任何记录` : `${entry.date} ${name} ${count} 次`,
+      });
+      cell.addEventListener("pointermove", (event) => reveal(cell, entry, event.clientX, event.clientY));
+      cell.addEventListener("pointerleave", release);
+      cell.addEventListener("focus", () => {
+        const box = cell.getBoundingClientRect();
+        reveal(cell, entry, box.left + box.width / 2, box.top);
+      });
+      cell.addEventListener("blur", release);
+      cell.addEventListener("keydown", (event) => {
+        const delta = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[event.key];
+        if (!delta) return;
+        event.preventDefault();
+        const nextRow = Math.min(types.length - 1, Math.max(0, row + delta[0]));
+        const nextCol = Math.min(days.length - 1, Math.max(0, col + delta[1]));
+        const next = cells[nextRow * days.length + nextCol];
+        cell.setAttribute("tabindex", "-1");
+        next.setAttribute("tabindex", "0");
+        next.focus();
+      });
+      cells.push(cell);
+      svg.append(cell);
+    });
+  });
+  const labelStride = Math.max(1, Math.ceil(44 / step));
+  days.forEach((entry, col) => {
+    if ((days.length - 1 - col) % labelStride !== 0) return;
+    svg.append(node("text", { x: m.left + col * step + cellW / 2, y: height - 8, "text-anchor": "middle" }, [text(entry.date.slice(5))]));
+  });
+  return svg;
+}
+
+function renderHeatLegend(host) {
+  const swatch = (level) => el("span", { className: `heat-swatch heat-${level}`, attrs: { "aria-hidden": "true" } });
+  host.replaceChildren(el("div", { className: "heat-scale" }, [
+    el("span", { text: "少" }), swatch("1"), swatch("2"), swatch("3"), swatch("4"), el("span", { text: "多" }),
+    swatch("0"), el("span", { text: "当日 0 次" }),
+    swatch("none"), el("span", { text: "当日无记录" }),
+  ]));
+}
+
+function renderHeatmap(snapshot) {
+  const data = snapshot.dailyActivity;
+  const host = $("heatmap");
+  const days = data?.days ?? [];
+  renderHeatLegend($("heatmap-legend"));
+  if (days.every((entry) => !entry.counts)) {
+    chartJobs.delete(host);
+    $("heatmap-note").hidden = true;
+    host.replaceChildren(empty("窗口内没有记录到流程事件。数据缺失不等于零，先确认账本是否在写入。"));
+    $("heatmap-table").replaceChildren();
+    return;
+  }
+  mountChart(host, data, drawHeatmap);
+  const types = data.types;
+  const table = el("table", { className: "data" });
+  table.append(el("caption", { attrs: { id: "heatmap-caption" }, text: "每日事件次数（UTC 日，最近的日期在前）" }));
+  table.append(el("thead", {}, [el("tr", {}, ["日期", ...types.map((type) => HEAT_LABELS[type] ?? type)].map((label, index) => el("th", { text: label, className: index === 0 ? "" : "num", attrs: { scope: "col" } })))]));
+  table.append(el("tbody", {}, [...days].reverse().map((entry) => el("tr", {}, [
+    el("th", { text: entry.date, attrs: { scope: "row" } }),
+    ...types.map((type) => (entry.counts
+      ? cell(entry.counts[type], HEAT_LABELS[type] ?? type, entry.counts[type], "num")
+      : cell("无记录", HEAT_LABELS[type] ?? type, "", "num"))),
+  ]))));
+  $("heatmap-table").replaceChildren(el("div", { className: "table-wrap", attrs: { tabindex: "0", role: "region", "aria-labelledby": "heatmap-caption" } }, [table]));
+}
+
 // 趋势
 function renderTrends(snapshot) {
   const weeks = snapshot.metrics?.weeks ?? [];
+  renderHeatmap(snapshot);
   renderLegend($("volume-legend"), VOLUME_SERIES, "rect");
   renderLegend($("rate-legend"), RATE_SERIES, "line");
   mountChart($("chart-volume"), weeks, drawVolumeChart);
@@ -727,7 +853,7 @@ function renderTrends(snapshot) {
   }
   const table = el("table", { className: "data" });
   table.append(el("caption", { attrs: { id: "trend-caption" }, text: "每周核心指标" }));
-  table.append(el("thead", {}, [el("tr", {}, ["周起始", "验证", "首过率", "评审", "拒绝率", "本地合并", "PR 就绪", "策略拒绝"].map((label) => el("th", { text: label, attrs: { scope: "col" } })))]));
+  table.append(el("thead", {}, [el("tr", {}, ["周起始", "验证", "首过率", "评审", "拒绝率", "本地合并", "PR 就绪", "策略拒绝"].map((label, index) => el("th", { text: label, className: index === 0 ? "" : "num", attrs: { scope: "col" } })))]));
   table.append(el("tbody", {}, weeks.map((week) => el("tr", {}, [
     el("th", { text: week.week, attrs: { scope: "row" } }),
     cell(week.verifyRuns, "验证", week.verifyRuns, "num"),

@@ -219,6 +219,39 @@ describe("只读账本与跨项目快照", () => {
     assert.equal(fourth.events.length, 2);
   });
 
+  test("按日热力图数据按 UTC 日与事件类型计数，没有记录的日期保持为空", () => {
+    const repo = setup({ install: false });
+    useEnv(repo.env, { HARNESS_DATA_DIR: repo.env.HARNESS_DATA_DIR });
+    registerProject(repo.root);
+    writeLedger(repo, [
+      { id: "d1", at: "2026-11-24T00:00:00.000Z", event: "merge" },
+      { id: "d2", at: "2026-11-27T23:59:00.000Z", event: "verify", tree: "t1", status: "passed" },
+      { id: "d3", at: "2026-11-28T00:01:00.000Z", event: "verify", tree: "t2", status: "failed" },
+      { id: "d4", at: "2026-11-28T10:00:00.000Z", event: "review", outcome: "completed", verdict: "approve" },
+      { id: "d5", at: "2026-11-28T11:00:00.000Z", event: "review", outcome: "exploratory" },
+      { id: "d6", at: "2026-11-28T12:00:00.000Z", event: "policy.deny", rule: "r1" },
+      { id: "d7", at: "2026-11-01T00:00:00.000Z", event: "verify", tree: "t0", status: "passed" },
+    ]);
+    const { dailyActivity } = buildSnapshot({ days: 7, now: Date.parse("2026-11-30T00:00:00.000Z") });
+    assert.equal(dailyActivity.timezone, "UTC");
+    assert.ok(dailyActivity.types.includes("verify"));
+    assert.equal(dailyActivity.days.length, 8);
+    assert.equal(dailyActivity.days[0].date, "2026-11-23");
+    assert.equal(dailyActivity.days[7].date, "2026-11-30");
+    const byDate = Object.fromEntries(dailyActivity.days.map((entry) => [entry.date, entry]));
+    assert.equal(byDate["2026-11-23"].counts, null);
+    assert.equal(byDate["2026-11-25"].counts, null);
+    assert.equal(byDate["2026-11-25"].total, 0);
+    assert.equal(byDate["2026-11-24"].counts.merge, 1);
+    assert.equal(byDate["2026-11-27"].counts.verify, 1);
+    assert.equal(byDate["2026-11-28"].total, 4);
+    assert.equal(byDate["2026-11-28"].counts.verify, 1);
+    assert.equal(byDate["2026-11-28"].counts.review, 1);
+    assert.equal(byDate["2026-11-28"].counts["policy.deny"], 1);
+    assert.equal(byDate["2026-11-28"].counts.merge, 0);
+    assert.equal(byDate["2026-11-01"], undefined);
+  });
+
   test("健康历史只由显式采样生成并保留配置来源", () => {
     const repo = setup();
     useEnv(repo.env);

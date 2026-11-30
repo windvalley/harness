@@ -38,6 +38,36 @@ function eventTimeline(events) {
   }));
 }
 
+const HEATMAP_TYPES = ["verify", "review", "merge", "submit.ready", "policy.deny", "escalate.open"];
+
+function heatmapType(event) {
+  if (event.event === "review") return event.outcome === "exploratory" ? null : "review";
+  return HEATMAP_TYPES.includes(event.event) ? event.event : null;
+}
+
+// 按 UTC 日与事件类型计数；counts 为 null 表示当日账本没有任何关键事件，与「有记录但该类型为 0」区分
+function buildDailyActivity(events, { cutoff, now }) {
+  const byDay = new Map();
+  for (const event of events) {
+    const time = Date.parse(event.at);
+    if (!Number.isFinite(time) || time < cutoff || time > now) continue;
+    const key = new Date(time).toISOString().slice(0, 10);
+    if (!byDay.has(key)) byDay.set(key, { total: 0, counts: Object.fromEntries(HEATMAP_TYPES.map((type) => [type, 0])) });
+    const bucket = byDay.get(key);
+    bucket.total += 1;
+    const type = heatmapType(event);
+    if (type) bucket.counts[type] += 1;
+  }
+  const days = [];
+  const start = Date.parse(`${new Date(cutoff).toISOString().slice(0, 10)}T00:00:00.000Z`);
+  for (let time = start; time <= now; time += 86_400_000) {
+    const date = new Date(time).toISOString().slice(0, 10);
+    const bucket = byDay.get(date);
+    days.push({ date, total: bucket?.total ?? 0, counts: bucket?.counts ?? null });
+  }
+  return { timezone: "UTC", types: HEATMAP_TYPES, days };
+}
+
 function configSummary(project) {
   const resolved = resolvePolicy(project.policy);
   const checks = project.verify.checks ?? [];
@@ -251,6 +281,7 @@ export function buildSnapshot({ days = 30, now = Date.now(), includeHealth = tru
     timeRange: { days, since: new Date(cutoff).toISOString(), until: new Date(timestamp).toISOString(), weekBoundary: "UTC_MONDAY" },
     projects,
     metrics,
+    dailyActivity: buildDailyActivity(allEvents, { cutoff, now: timestamp }),
     coverage,
     warnings,
     insights: projects.flatMap((project) => project.insights),
