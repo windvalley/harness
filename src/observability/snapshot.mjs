@@ -80,6 +80,7 @@ function configSummary(project) {
     rules: resolved.rules.length,
     checks: checks.length,
     automaticChecks: checks.filter((check) => check.tier !== "extended" && check.tier !== "advisory").length,
+    automaticCheckIds: checks.filter((check) => check.tier !== "extended" && check.tier !== "advisory").map((check) => check.id),
     extendedChecks: checks.filter((check) => check.tier === "extended").length,
     requireReview: project.config.merge?.requireReview !== false,
     requireEvidence: project.config.merge?.requireEvidence !== false,
@@ -133,17 +134,26 @@ function windowCounts(events, pick, { cutoff, now, previousComplete }) {
 
 const INSIGHT_LIMIT = 8;
 const DEFAULT_UNCERTAINTY = "提示只描述已记录现象，不自动推断根因";
-// 只把形如普通分支名的值写进可复制命令，其余情况保留占位符，避免把账本内容拼成任意 shell 片段
-const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/@+-]*$/;
+// 只把形如普通检查 ID 的值写进可复制命令，避免把账本内容拼成任意 shell 片段
+const SAFE_CHECK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+// 定向验证只能运行当前配置里的自动检查；extended、advisory 和验证时合成的检查（如 acceptance:post-merge）不能单独运行
+function reproduceCommand(project, checkId) {
+  if (!project.config) return { command: null, commandNote: "无法读取当前配置，不能确认这项检查能否单独运行" };
+  if (!project.config.automaticCheckIds.includes(checkId) || !SAFE_CHECK_ID.test(checkId)) {
+    return { command: null, commandNote: "不是可单独运行的自动检查（需要外部执行、已从配置移除，或由验证过程合成），请查看最近一次验证报告" };
+  }
+  return { command: `harness verify --check ${checkId}`, commandNote: null };
+}
 
 function buildInsights(project, days) {
   const insights = [];
   const overflow = {};
   const window = `最近 ${days} 天`;
   const add = (code, summary, command, evidence, uncertainty = DEFAULT_UNCERTAINTY, extra = {}) => {
-    insights.push({ code, projectId: project.projectId, summary, command, evidence, uncertainty, subject: null, count: null, previousCount: null, lastAt: null, ...extra });
+    insights.push({ code, projectId: project.projectId, summary, command, commandNote: null, evidence, uncertainty, subject: null, count: null, previousCount: null, lastAt: null, lastBranch: null, ...extra });
   };
-  const trend = (item) => ({ subject: item.id, count: item.count, previousCount: item.previousCount, lastAt: item.lastAt });
+  const trend = (item) => ({ subject: item.id, count: item.count, previousCount: item.previousCount, lastAt: item.lastAt, lastBranch: item.lastBranch });
   for (const check of project.health?.doctor.checks ?? []) {
     if (!check.ok) add("doctor_check_failed", `${check.id} 当前未通过：${check.detail}`, "harness doctor", `采集时点 ${project.health.capturedAt}`, DEFAULT_UNCERTAINTY, { subject: check.id });
   }
@@ -152,14 +162,14 @@ function buildInsights(project, days) {
   }
   const failing = project.repeatedFailedChecks;
   for (const item of failing.slice(0, INSIGHT_LIMIT)) {
-    const branch = item.lastBranch && SAFE_BRANCH.test(item.lastBranch) ? item.lastBranch : null;
+    const { command, commandNote } = reproduceCommand(project, item.id);
     add(
       "verify_check_repeated",
       `检查 ${item.id} 在${window}的正式验证中失败 ${item.count} 次`,
-      `harness verify --branch ${branch ?? "<分支>"}`,
+      command,
       `${window}有 ${item.count} 次正式验证失败，最近一次在 ${item.lastBranch ?? "未记录分支"}`,
-      `${DEFAULT_UNCERTAINTY}；命令使用最近一次失败的分支，该分支可能已合并或删除`,
-      trend(item),
+      `${DEFAULT_UNCERTAINTY}；建议命令在当前工作区只运行这一项检查，用来复现失败原因，结果不作为正式证据，当前改动需命中该检查`,
+      { ...trend(item), commandNote },
     );
   }
   if (failing.length > INSIGHT_LIMIT) overflow.verify_check_repeated = failing.length - INSIGHT_LIMIT;

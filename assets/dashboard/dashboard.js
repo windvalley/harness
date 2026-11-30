@@ -6,7 +6,7 @@ const VIEW_TITLES = {
   overview: "harness 使用概览",
   projects: "项目",
   trends: "整体流程趋势",
-  insights: "问题与改进",
+  insights: "需要关注",
 };
 const PROJECT_STATE = {
   active: ["good", "有活动"],
@@ -18,7 +18,7 @@ const PROJECT_STATE = {
 const INSIGHT_GROUPS = [
   { code: "doctor_check_failed", title: "健康检查未通过", tone: "critical", label: "严重" },
   { code: "post_merge_pending", title: "合并后验收待办", tone: "warning", label: "待办" },
-  { code: "verify_check_repeated", title: "反复失败的检查", tone: "warning", label: "注意", ranked: true, unit: "次失败" },
+  { code: "verify_check_repeated", title: "反复失败的检查", tone: "warning", label: "注意", ranked: true, unit: "次失败", branchLabel: "最近失败于" },
   { code: "policy_denials_repeated", title: "反复触发的策略规则", tone: "serious", label: "复核", ranked: true, unit: "次拒绝" },
   { code: "automatic_checks_missing", title: "配置缺口", tone: "warning", label: "注意" },
 ];
@@ -897,7 +897,7 @@ function renderTrends(snapshot) {
   $("trend-table").replaceChildren(el("div", { className: "table-wrap", attrs: { tabindex: "0", role: "region", "aria-labelledby": "trend-caption" } }, [table]));
 }
 
-// 问题与改进
+// 需要关注
 async function copyCommand(button, command) {
   try {
     if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
@@ -917,15 +917,22 @@ function copyRow(command) {
   return el("div", { className: "command-row" }, [el("code", { className: "command", text: command }), copy]);
 }
 
+// 行内建议：命令用途在组头说明一次；没有可运行的命令时说明原因，不给出会报错的命令
+function insightAction(insight) {
+  if (insight.command) return el("div", { className: "rank-action" }, [copyRow(insight.command)]);
+  return el("div", { className: "rank-action" }, [el("span", { className: "rank-note", text: insight.commandNote ?? "没有可直接运行的建议命令" })]);
+}
+
 function insightRow(insight, group, { max, showProject, showCommand, projectName }) {
   const subject = el("div", { className: "rank-subject" }, [
     el("a", { text: group.ranked ? String(insight.subject ?? insight.summary) : insight.summary, attrs: { href: `#project=${insight.projectId}` } }),
   ]);
   if (showProject) subject.append(el("span", { className: "rank-project", text: projectName }));
+  if (group.branchLabel && insight.lastBranch) subject.append(el("span", { className: "rank-project", text: `${group.branchLabel} ${insight.lastBranch}` }));
   if (!group.ranked) {
     subject.append(el("span", { className: "rank-evidence", text: insight.evidence }));
     const row = el("li", { className: "rank-row plain" }, [subject]);
-    if (showCommand) row.append(el("div", { className: "rank-action" }, [copyRow(insight.command)]));
+    if (showCommand) row.append(insightAction(insight));
     return row;
   }
   const fill = el("span", { className: "bar-fill" });
@@ -938,7 +945,7 @@ function insightRow(insight, group, { max, showProject, showCommand, projectName
     el("span", { className: "rank-delta", text: delta?.text ?? "" }),
     el("time", { className: "rank-time", text: insight.lastAt ? `最近 ${dateTime(insight.lastAt)}` : "", attrs: { datetime: insight.lastAt ?? null } }),
   ]);
-  if (showCommand) row.append(el("div", { className: "rank-action" }, [copyRow(insight.command)]));
+  if (showCommand) row.append(insightAction(insight));
   return row;
 }
 

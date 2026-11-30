@@ -593,7 +593,7 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
   .heat-swatch { border: 1px solid CanvasText; }
 }
 
-/* 问题与改进 */
+/* 需要关注 */
 .insight-list { display: grid; gap: 14px; }
 .group-title { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .group-command { display: grid; gap: 6px; margin-block-end: 6px; }
@@ -622,6 +622,7 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
 .rank-action { grid-area: action; margin-block-start: 4px; }
 .rank-action .command-row { padding: 0; border: 0; background: transparent; }
 .rank-action .command { padding-block: 2px; color: var(--ink-2); font-size: 11.5px; }
+.rank-note { display: block; font-size: 11.5px; color: var(--ink-3); }
 .rank-row:not(:has(.rank-action)) { grid-template-areas: "subject bar count delta time"; }
 .attention-body { display: grid; gap: 1px; }
 .attention-delta { font-size: 11.5px; color: var(--ink-3); }
