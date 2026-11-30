@@ -252,7 +252,7 @@ describe("只读账本与跨项目快照", () => {
     assert.equal(byDate["2026-11-01"], undefined);
   });
 
-  test("改进提示只统计所选窗口，附上一窗口次数，命令只使用安全的分支名", () => {
+  test("改进提示只统计所选窗口，附上一窗口次数，只为可单独运行的自动检查给出定向验证命令", () => {
     const repo = setup({ install: false });
     useEnv(repo.env, { HARNESS_DATA_DIR: repo.env.HARNESS_DATA_DIR });
     registerProject(repo.root);
@@ -263,26 +263,34 @@ describe("只读账本与跨项目快照", () => {
       verify("prev-1", "2026-11-20T00:00:00.000Z", ["lint"], "feature/prev"),
       deny("prev-d1", "2026-11-18T00:00:00.000Z"),
       deny("prev-d2", "2026-11-19T00:00:00.000Z"),
-      verify("cur-1", "2026-11-25T00:00:00.000Z", ["lint"], "feature/a"),
+      verify("cur-1", "2026-11-25T00:00:00.000Z", ["lint", "acceptance:post-merge"], "feature/a"),
       verify("cur-2", "2026-11-26T00:00:00.000Z", ["lint", "unit"], "feature/a"),
-      verify("cur-3", "2026-11-27T00:00:00.000Z", ["lint"], "feature/ok"),
+      verify("cur-3", "2026-11-27T00:00:00.000Z", ["lint", "acceptance:post-merge"], "feature/ok"),
       verify("cur-4", "2026-11-28T00:00:00.000Z", ["unit"], "bad;touch pwned"),
       deny("cur-d1", "2026-11-25T00:00:00.000Z"),
       deny("cur-d2", "2026-11-26T00:00:00.000Z"),
       deny("cur-d3", "2026-11-27T00:00:00.000Z"),
     ]);
     const week = buildSnapshot({ days: 7, now: Date.parse("2026-11-30T00:00:00.000Z") });
+    assert.deepEqual(week.projects[0].config.automaticCheckIds, ["unit"]);
     const byKey = Object.fromEntries(week.insights.map((insight) => [`${insight.code}:${insight.subject}`, insight]));
+    const unit = byKey["verify_check_repeated:unit"];
+    assert.equal(unit.count, 2);
+    assert.equal(unit.command, "harness verify --check unit");
+    assert.equal(unit.commandNote, null);
+    assert.equal(unit.lastBranch, "bad;touch pwned");
     const lint = byKey["verify_check_repeated:lint"];
     assert.equal(lint.count, 3);
     assert.equal(lint.previousCount, 1);
     assert.equal(lint.lastAt, "2026-11-27T00:00:00.000Z");
-    assert.equal(lint.command, "harness verify --branch feature/ok");
+    assert.equal(lint.lastBranch, "feature/ok");
+    assert.equal(lint.command, null, "extended 检查不能用定向验证单独运行");
+    assert.match(lint.commandNote, /不是可单独运行的自动检查/);
     assert.match(lint.summary, /最近 7 天/);
-    const unit = byKey["verify_check_repeated:unit"];
-    assert.equal(unit.count, 2);
-    assert.equal(unit.command, "harness verify --branch <分支>");
-    assert.doesNotMatch(JSON.stringify(week.insights.map((insight) => insight.command)), /pwned/);
+    const synthetic = byKey["verify_check_repeated:acceptance:post-merge"];
+    assert.equal(synthetic.count, 2);
+    assert.equal(synthetic.command, null, "验证过程合成的检查没有对应的定向验证");
+    assert.doesNotMatch(JSON.stringify(week.insights.map((insight) => insight.command)), /pwned|--branch/);
     const rule = byKey["policy_denials_repeated:r1"];
     assert.equal(rule.count, 3);
     assert.equal(rule.previousCount, 2);
