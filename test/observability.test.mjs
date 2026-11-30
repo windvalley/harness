@@ -252,6 +252,60 @@ describe("只读账本与跨项目快照", () => {
     assert.equal(byDate["2026-11-01"], undefined);
   });
 
+  test("改进提示只统计所选窗口，附上一窗口次数，命令只使用安全的分支名", () => {
+    const repo = setup({ install: false });
+    useEnv(repo.env, { HARNESS_DATA_DIR: repo.env.HARNESS_DATA_DIR });
+    registerProject(repo.root);
+    const verify = (id, at, failed, branch) => ({ id, at, event: "verify", tree: id, status: "failed", failed, branch });
+    const deny = (id, at) => ({ id, at, event: "policy.deny", rule: "r1", client: "c1" });
+    writeLedger(repo, [
+      ...[1, 2, 3, 4, 5].map((n) => verify(`old-${n}`, `2026-11-0${n}T00:00:00.000Z`, ["lint"], "feature/old")),
+      verify("prev-1", "2026-11-20T00:00:00.000Z", ["lint"], "feature/prev"),
+      deny("prev-d1", "2026-11-18T00:00:00.000Z"),
+      deny("prev-d2", "2026-11-19T00:00:00.000Z"),
+      verify("cur-1", "2026-11-25T00:00:00.000Z", ["lint"], "feature/a"),
+      verify("cur-2", "2026-11-26T00:00:00.000Z", ["lint", "unit"], "feature/a"),
+      verify("cur-3", "2026-11-27T00:00:00.000Z", ["lint"], "feature/ok"),
+      verify("cur-4", "2026-11-28T00:00:00.000Z", ["unit"], "bad;touch pwned"),
+      deny("cur-d1", "2026-11-25T00:00:00.000Z"),
+      deny("cur-d2", "2026-11-26T00:00:00.000Z"),
+      deny("cur-d3", "2026-11-27T00:00:00.000Z"),
+    ]);
+    const week = buildSnapshot({ days: 7, now: Date.parse("2026-11-30T00:00:00.000Z") });
+    const byKey = Object.fromEntries(week.insights.map((insight) => [`${insight.code}:${insight.subject}`, insight]));
+    const lint = byKey["verify_check_repeated:lint"];
+    assert.equal(lint.count, 3);
+    assert.equal(lint.previousCount, 1);
+    assert.equal(lint.lastAt, "2026-11-27T00:00:00.000Z");
+    assert.equal(lint.command, "harness verify --branch feature/ok");
+    assert.match(lint.summary, /最近 7 天/);
+    const unit = byKey["verify_check_repeated:unit"];
+    assert.equal(unit.count, 2);
+    assert.equal(unit.command, "harness verify --branch <分支>");
+    assert.doesNotMatch(JSON.stringify(week.insights.map((insight) => insight.command)), /pwned/);
+    const rule = byKey["policy_denials_repeated:r1"];
+    assert.equal(rule.count, 3);
+    assert.equal(rule.previousCount, 2);
+    assert.deepEqual(week.insightOverflow, {});
+
+    const month = buildSnapshot({ days: 30, now: Date.parse("2026-11-30T00:00:00.000Z") });
+    const monthLint = month.insights.find((insight) => insight.subject === "lint");
+    assert.equal(monthLint.count, 9);
+    assert.equal(monthLint.previousCount, null);
+  });
+
+  test("改进提示超过上限时记录被截断的数量", () => {
+    const repo = setup({ install: false });
+    useEnv(repo.env, { HARNESS_DATA_DIR: repo.env.HARNESS_DATA_DIR });
+    registerProject(repo.root);
+    const checks = Array.from({ length: 10 }, (_, index) => `check-${index}`);
+    writeLedger(repo, [1, 2].map((n) => ({ id: `v${n}`, at: `2026-11-2${n}T00:00:00.000Z`, event: "verify", tree: `t${n}`, status: "failed", failed: checks })));
+    const snapshot = buildSnapshot({ days: 30, now: Date.parse("2026-11-30T00:00:00.000Z") });
+    assert.equal(snapshot.insights.filter((insight) => insight.code === "verify_check_repeated").length, 8);
+    assert.deepEqual(snapshot.insightOverflow, { verify_check_repeated: 2 });
+    assert.deepEqual(snapshot.projects[0].insightOverflow, { verify_check_repeated: 2 });
+  });
+
   test("健康历史只由显式采样生成并保留配置来源", () => {
     const repo = setup();
     useEnv(repo.env);
