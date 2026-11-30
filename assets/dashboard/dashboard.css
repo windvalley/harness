@@ -593,23 +593,38 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
   .heat-swatch { border: 1px solid CanvasText; }
 }
 
-/* 洞察 */
-.insight-list { display: grid; gap: 12px; }
-.insight {
+/* 问题与改进 */
+.insight-list { display: grid; gap: 14px; }
+.group-title { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.group-command { display: grid; gap: 6px; margin-block-end: 6px; }
+.group-command-label { font-size: 11.5px; color: var(--ink-3); }
+.rank-list { list-style: none; margin: 0; padding: 0; }
+.rank-row {
   display: grid;
-  gap: 10px;
-  padding: 15px 17px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-1);
+  grid-template-columns: minmax(10rem, 1.2fr) minmax(70px, 1fr) 6.5rem minmax(9rem, auto) minmax(9.5rem, auto);
+  grid-template-areas: "subject bar count delta time" "action action action action action";
+  align-items: center;
+  column-gap: 14px;
+  padding: 10px 0;
+  border-block-end: 1px solid var(--line);
+  font-size: 12.5px;
 }
-.insight-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-.insight-title { margin: 0; font-size: 13.5px; font-weight: 600; line-height: 1.45; }
-.insight-project { font-size: 12px; color: var(--ink-2); }
-.insight dl { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 12.5px; }
-.insight dt { color: var(--ink-3); }
-.insight dd { margin: 0; color: var(--ink-2); }
+.rank-row:last-child { border-block-end: 0; }
+.rank-row.plain { grid-template-columns: minmax(0, 1fr); grid-template-areas: "subject" "action"; }
+.rank-subject { grid-area: subject; display: grid; gap: 2px; min-inline-size: 0; }
+.rank-subject a { color: var(--ink); font-weight: 550; overflow-wrap: anywhere; }
+.rank-row:not(.plain) .rank-subject a { font-family: var(--font-mono); font-size: 12px; }
+.rank-project, .rank-evidence { font-size: 11.5px; color: var(--ink-3); }
+.rank-bar { grid-area: bar; }
+.rank-count { grid-area: count; text-align: end; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rank-delta { grid-area: delta; color: var(--ink-2); white-space: nowrap; }
+.rank-time { grid-area: time; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rank-action { grid-area: action; margin-block-start: 4px; }
+.rank-action .command-row { padding: 0; border: 0; background: transparent; }
+.rank-action .command { padding-block: 2px; color: var(--ink-2); font-size: 11.5px; }
+.rank-row:not(:has(.rank-action)) { grid-template-areas: "subject bar count delta time"; }
+.attention-body { display: grid; gap: 1px; }
+.attention-delta { font-size: 11.5px; color: var(--ink-3); }
 .command-row {
   display: flex;
   align-items: center;
@@ -703,8 +718,12 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
   .stat-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .stat dd { font-size: 23px; }
   .timeline li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  .insight dl { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
-  .insight dt { margin-block-start: 4px; }
+  .rank-row, .rank-row:not(:has(.rank-action)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "subject count" "bar bar" "delta time" "action action";
+    row-gap: 6px;
+  }
+  .rank-time { text-align: end; }
   .search input { inline-size: 11rem; }
   .panel-head { flex-wrap: wrap; }
   .heat-scale { justify-content: flex-start; }
@@ -731,7 +750,7 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
 }
 
 @media (forced-colors: active) {
-  .panel, .stat, .insight, .table-wrap, .chip, .segmented, .button, .search, .command-row, .empty { border: 1px solid CanvasText; }
+  .panel, .stat, .table-wrap, .chip, .segmented, .button, .search, .command-row, .empty { border: 1px solid CanvasText; }
   .navigation a[aria-current="page"] { outline: 1px solid Highlight; }
   .bar-fill { background: Highlight; }
   .chart .line-s1, .chart .line-s2 { stroke: CanvasText; }

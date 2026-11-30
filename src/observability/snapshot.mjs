@@ -103,33 +103,75 @@ function healthSummary(root) {
   };
 }
 
-function repeated(values) {
-  const counts = new Map();
-  for (const value of values.filter(Boolean)) counts.set(value, (counts.get(value) ?? 0) + 1);
-  return [...counts.entries()].map(([id, count]) => ({ id, count })).filter((item) => item.count > 1).sort((a, b) => b.count - a.count);
+// 统计所选窗口内的出现次数，并附上一同等长度窗口的次数；账本没覆盖上一窗口时无法比较，记为 null
+function windowCounts(events, pick, { cutoff, now, previousComplete }) {
+  const span = now - cutoff;
+  const items = new Map();
+  for (const event of events) {
+    const time = Date.parse(event.at);
+    if (!Number.isFinite(time) || time > now || time < cutoff - span) continue;
+    for (const id of pick(event)) {
+      if (!id) continue;
+      if (!items.has(id)) items.set(id, { id, count: 0, previousCount: 0, lastAt: null, lastBranch: null });
+      const item = items.get(id);
+      if (time < cutoff) {
+        item.previousCount += 1;
+      } else {
+        item.count += 1;
+        if (!item.lastAt || event.at > item.lastAt) {
+          item.lastAt = event.at;
+          item.lastBranch = typeof event.branch === "string" ? event.branch : null;
+        }
+      }
+    }
+  }
+  return [...items.values()]
+    .filter((item) => item.count > 1)
+    .map((item) => ({ ...item, previousCount: previousComplete ? item.previousCount : null }))
+    .sort((a, b) => b.count - a.count || String(a.id).localeCompare(String(b.id)));
 }
 
-function buildInsights(project) {
+const INSIGHT_LIMIT = 8;
+const DEFAULT_UNCERTAINTY = "提示只描述已记录现象，不自动推断根因";
+// 只把形如普通分支名的值写进可复制命令，其余情况保留占位符，避免把账本内容拼成任意 shell 片段
+const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/@+-]*$/;
+
+function buildInsights(project, days) {
   const insights = [];
-  const add = (code, summary, command, evidence, uncertainty = "提示只描述已记录现象，不自动推断根因") => {
-    insights.push({ code, projectId: project.projectId, summary, command, evidence, uncertainty });
+  const overflow = {};
+  const window = `最近 ${days} 天`;
+  const add = (code, summary, command, evidence, uncertainty = DEFAULT_UNCERTAINTY, extra = {}) => {
+    insights.push({ code, projectId: project.projectId, summary, command, evidence, uncertainty, subject: null, count: null, previousCount: null, lastAt: null, ...extra });
   };
+  const trend = (item) => ({ subject: item.id, count: item.count, previousCount: item.previousCount, lastAt: item.lastAt });
   for (const check of project.health?.doctor.checks ?? []) {
-    if (!check.ok) add("doctor_check_failed", `${check.id} 当前未通过：${check.detail}`, "harness doctor", `采集时点 ${project.health.capturedAt}`);
+    if (!check.ok) add("doctor_check_failed", `${check.id} 当前未通过：${check.detail}`, "harness doctor", `采集时点 ${project.health.capturedAt}`, DEFAULT_UNCERTAINTY, { subject: check.id });
   }
   if (project.config?.automaticChecks === 0) {
     add("automatic_checks_missing", "没有可自动执行的验证检查", "harness conformance", "当前生效配置中的自动检查数为 0", "项目可能依赖外部证据，需结合实际研发流程判断");
   }
-  for (const item of project.repeatedFailedChecks.slice(0, 5)) {
-    add("verify_check_repeated", `检查 ${item.id} 在已记录验证中失败 ${item.count} 次`, "harness verify --branch <分支>", `${item.count} 条正式验证事件`);
+  const failing = project.repeatedFailedChecks;
+  for (const item of failing.slice(0, INSIGHT_LIMIT)) {
+    const branch = item.lastBranch && SAFE_BRANCH.test(item.lastBranch) ? item.lastBranch : null;
+    add(
+      "verify_check_repeated",
+      `检查 ${item.id} 在${window}的正式验证中失败 ${item.count} 次`,
+      `harness verify --branch ${branch ?? "<分支>"}`,
+      `${window}有 ${item.count} 次正式验证失败，最近一次在 ${item.lastBranch ?? "未记录分支"}`,
+      `${DEFAULT_UNCERTAINTY}；命令使用最近一次失败的分支，该分支可能已合并或删除`,
+      trend(item),
+    );
   }
-  for (const item of project.policyByRule.filter((entry) => entry.count >= 3).slice(0, 5)) {
-    add("policy_denials_repeated", `规则 ${item.id} 已记录 ${item.count} 次拒绝`, "harness rules", `${item.count} 条 policy.deny 事件`, "拒绝可能表示规则有效，也可能提示工作方式不匹配，需要人工复核");
+  if (failing.length > INSIGHT_LIMIT) overflow.verify_check_repeated = failing.length - INSIGHT_LIMIT;
+  const denied = project.policyByRule.filter((entry) => entry.count >= 3);
+  for (const item of denied.slice(0, INSIGHT_LIMIT)) {
+    add("policy_denials_repeated", `规则 ${item.id} 在${window}被拒绝 ${item.count} 次`, "harness rules", `${window}有 ${item.count} 条 policy.deny 事件`, "拒绝可能表示规则有效，也可能提示工作方式不匹配，需要人工复核", trend(item));
   }
+  if (denied.length > INSIGHT_LIMIT) overflow.policy_denials_repeated = denied.length - INSIGHT_LIMIT;
   if (project.postMerge.pending.length > 0) {
-    add("post_merge_pending", `${project.postMerge.pending.length} 项合并后验收待完成`, "harness status --post-merge", project.postMerge.pending.map((item) => `${item.branch}:${item.checkId}`).join("、"), "待办只反映当前本机记录");
+    add("post_merge_pending", `${project.postMerge.pending.length} 项合并后验收待完成`, "harness status --post-merge", project.postMerge.pending.map((item) => `${item.branch}:${item.checkId}`).join("、"), "待办只反映当前本机记录", { count: project.postMerge.pending.length });
   }
-  return insights;
+  return { insights, overflow };
 }
 
 function projectSnapshot(project, { cutoff, now, includeHealth }) {
@@ -144,7 +186,11 @@ function projectSnapshot(project, { cutoff, now, includeHealth }) {
     }
   }
   const scopedEvents = ledger.events.filter((event) => Date.parse(event.at) >= cutoff);
-  const metrics = computeMetrics(ledger.events, { sinceDays: Math.round((now - cutoff) / 86_400_000), now });
+  const days = Math.round((now - cutoff) / 86_400_000);
+  const metrics = computeMetrics(ledger.events, { sinceDays: days, now });
+  const firstEventTime = Date.parse(ledger.coverage.firstEventAt ?? "");
+  const counting = { cutoff, now, previousComplete: Number.isFinite(firstEventTime) && firstEventTime <= cutoff - (now - cutoff) };
+  const ofType = (type) => ledger.events.filter((event) => event.event === type);
   const snapshot = {
     projectId: project.projectId,
     displayName: project.displayName,
@@ -161,9 +207,9 @@ function projectSnapshot(project, { cutoff, now, includeHealth }) {
     lastActivityAt: ledger.coverage.lastEventAt ?? null,
     metrics,
     recentEvents: eventTimeline(ledger.events),
-    repeatedFailedChecks: repeated(ledger.events.filter((event) => event.event === "verify").flatMap((event) => event.failed ?? [])),
-    policyByRule: repeated(ledger.events.filter((event) => event.event === "policy.deny").map((event) => event.rule)),
-    policyByClient: repeated(ledger.events.filter((event) => event.event === "policy.deny").map((event) => event.client)),
+    repeatedFailedChecks: windowCounts(ofType("verify"), (event) => (Array.isArray(event.failed) ? event.failed : []), counting),
+    policyByRule: windowCounts(ofType("policy.deny"), (event) => [event.rule], counting),
+    policyByClient: windowCounts(ofType("policy.deny"), (event) => [event.client], counting),
     coverage: ledger.coverage,
     warnings,
     config: null,
@@ -198,7 +244,9 @@ function projectSnapshot(project, { cutoff, now, includeHealth }) {
       }
     }
   }
-  snapshot.insights = buildInsights(snapshot);
+  const built = buildInsights(snapshot, days);
+  snapshot.insights = built.insights;
+  snapshot.insightOverflow = built.overflow;
   Object.defineProperty(snapshot, "_events", { value: ledger.events, enumerable: false });
   snapshot.taskFunnel = buildTaskFunnel(snapshot);
   const delivered = snapshot.taskFunnel.tasks.filter((task) => task.delivery);
@@ -285,6 +333,10 @@ export function buildSnapshot({ days = 30, now = Date.now(), includeHealth = tru
     coverage,
     warnings,
     insights: projects.flatMap((project) => project.insights),
+    insightOverflow: projects.reduce((sum, project) => {
+      for (const [code, count] of Object.entries(project.insightOverflow)) sum[code] = (sum[code] ?? 0) + count;
+      return sum;
+    }, {}),
     healthHistory: projects.flatMap((project) => project.healthHistory.map((sample) => ({ projectId: project.projectId, ...sample }))),
     taskFunnel: {
       tasks: projects.flatMap((project) => project.taskFunnel.tasks),

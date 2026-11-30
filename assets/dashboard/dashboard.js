@@ -14,13 +14,16 @@ const PROJECT_STATE = {
   no_data: ["serious", "无账本"],
   read_failed: ["critical", "读取失败"],
 };
-const INSIGHT_SEVERITY = {
-  doctor_check_failed: ["critical", "严重"],
-  automatic_checks_missing: ["warning", "注意"],
-  verify_check_repeated: ["warning", "注意"],
-  policy_denials_repeated: ["serious", "复核"],
-  post_merge_pending: ["warning", "待办"],
-};
+// 提示分组：顺序即优先级，ranked 组按次数排序并显示与上一窗口的变化
+const INSIGHT_GROUPS = [
+  { code: "doctor_check_failed", title: "健康检查未通过", tone: "critical", label: "严重" },
+  { code: "post_merge_pending", title: "合并后验收待办", tone: "warning", label: "待办" },
+  { code: "verify_check_repeated", title: "反复失败的检查", tone: "warning", label: "注意", ranked: true, unit: "次失败" },
+  { code: "policy_denials_repeated", title: "反复触发的策略规则", tone: "serious", label: "复核", ranked: true, unit: "次拒绝" },
+  { code: "automatic_checks_missing", title: "配置缺口", tone: "warning", label: "注意" },
+];
+const OTHER_GROUP = { code: null, title: "其他提示", tone: null, label: "提示" };
+const insightGroup = (code) => INSIGHT_GROUPS.find((group) => group.code === code) ?? OTHER_GROUP;
 const RATE_SERIES = [
   { label: "验证首过率", field: "verifyFirstPassRate", cls: "s1" },
   { label: "评审拒绝率", field: "reviewRejectRate", cls: "s2" },
@@ -522,23 +525,50 @@ function renderSummary(snapshot) {
   renderActivity(snapshot);
 }
 
+// 与上一同等窗口比较；账本没覆盖上一窗口时明确说明，不当作「新出现」
+function insightDelta(insight) {
+  if (!Number.isFinite(insight.count)) return null;
+  if (insight.previousCount === null || insight.previousCount === undefined) return { text: "上一窗口无完整数据", diff: null };
+  const diff = insight.count - insight.previousCount;
+  if (insight.previousCount === 0) return { text: "上一窗口未出现", diff };
+  if (diff === 0) return { text: "与上一窗口持平", diff };
+  return { text: `${diff > 0 ? "↑" : "↓"} 比上一窗口${diff > 0 ? "多" : "少"} ${Math.abs(diff)}`, diff };
+}
+
+function attentionOrder(left, right) {
+  const rank = (insight) => {
+    const index = INSIGHT_GROUPS.findIndex((group) => group.code === insight.code);
+    return index < 0 ? INSIGHT_GROUPS.length : index;
+  };
+  const increase = (insight) => insightDelta(insight)?.diff ?? -Infinity;
+  return rank(left) - rank(right) || increase(right) - increase(left) || (right.count ?? 0) - (left.count ?? 0);
+}
+
 function renderAttention(snapshot) {
-  const insights = snapshot.insights ?? [];
+  const insights = [...(snapshot.insights ?? [])].sort(attentionOrder);
   $("attention-count").textContent = String(insights.length);
   if (insights.length === 0) {
-    $("attention").replaceChildren(empty("当前没有由确定性规则产生的改进提示。"));
+    $("attention").replaceChildren(empty("所选时间范围内没有由确定性规则产生的改进提示。"));
     return;
   }
   const items = insights.slice(0, 6).map((insight) => {
-    const [tone, label] = INSIGHT_SEVERITY[insight.code] ?? [null, "提示"];
+    const group = insightGroup(insight.code);
+    const delta = insightDelta(insight);
+    const body = el("span", { className: "attention-body" }, [el("span", { text: insight.summary })]);
+    if (delta) body.append(el("span", { className: "attention-delta", text: delta.text }));
     return el("li", {}, [
-      el("a", { attrs: { href: `#project=${insight.projectId}` } }, [
-        chip(tone, label),
-        el("span", { text: insight.summary }),
-      ]),
+      el("a", { attrs: { href: `#project=${insight.projectId}` } }, [chip(group.tone, group.label), body]),
     ]);
   });
-  $("attention").replaceChildren(el("ul", { className: "attention-list" }, items));
+  const list = el("ul", { className: "attention-list" }, items);
+  if (insights.length <= items.length) {
+    $("attention").replaceChildren(list);
+    return;
+  }
+  $("attention").replaceChildren(list, el("p", { className: "panel-sub" }, [
+    text(`另有 ${insights.length - items.length} 条，`),
+    el("a", { text: "查看全部", attrs: { href: "#insights" } }),
+  ]));
 }
 
 function renderCoverage(snapshot) {
@@ -881,32 +911,76 @@ async function copyCommand(button, command) {
   setTimeout(() => { button.textContent = "复制"; }, 1800);
 }
 
+function copyRow(command) {
+  const copy = el("button", { className: "copy-button", text: "复制", attrs: { type: "button", "aria-label": `复制命令 ${command}` } });
+  copy.addEventListener("click", () => copyCommand(copy, command));
+  return el("div", { className: "command-row" }, [el("code", { className: "command", text: command }), copy]);
+}
+
+function insightRow(insight, group, { max, showProject, showCommand, projectName }) {
+  const subject = el("div", { className: "rank-subject" }, [
+    el("a", { text: group.ranked ? String(insight.subject ?? insight.summary) : insight.summary, attrs: { href: `#project=${insight.projectId}` } }),
+  ]);
+  if (showProject) subject.append(el("span", { className: "rank-project", text: projectName }));
+  if (!group.ranked) {
+    subject.append(el("span", { className: "rank-evidence", text: insight.evidence }));
+    const row = el("li", { className: "rank-row plain" }, [subject]);
+    if (showCommand) row.append(el("div", { className: "rank-action" }, [copyRow(insight.command)]));
+    return row;
+  }
+  const fill = el("span", { className: "bar-fill" });
+  fill.style.setProperty("--value", `${Math.max(3, (insight.count / max) * 100)}%`);
+  const delta = insightDelta(insight);
+  const row = el("li", { className: "rank-row" }, [
+    subject,
+    el("span", { className: "bar-track rank-bar", attrs: { "aria-hidden": "true" } }, [fill]),
+    el("span", { className: "rank-count", text: `${number.format(insight.count)} ${group.unit}` }),
+    el("span", { className: "rank-delta", text: delta?.text ?? "" }),
+    el("time", { className: "rank-time", text: insight.lastAt ? `最近 ${dateTime(insight.lastAt)}` : "", attrs: { datetime: insight.lastAt ?? null } }),
+  ]);
+  if (showCommand) row.append(el("div", { className: "rank-action" }, [copyRow(insight.command)]));
+  return row;
+}
+
 function renderInsights(snapshot) {
   const insights = snapshot.insights ?? [];
+  const overflow = snapshot.insightOverflow ?? {};
   $("insight-count").textContent = String(insights.length);
+  $("insight-hint").textContent = `统计最近 ${snapshot.timeRange?.days ?? state.days} 天，并与上一同等时长的窗口比较。建议只由本机记录推导，命令仅供查看，不会在页面中执行。`;
   if (insights.length === 0) {
-    $("insight-list").replaceChildren(empty("当前没有改进提示。无提示不代表数据完整或项目已达到稳定状态。"));
+    $("insight-list").replaceChildren(empty("所选时间范围内没有改进提示。无提示不代表数据完整或项目已达到稳定状态。"));
     return;
   }
-  const items = insights.map((insight) => {
-    const project = snapshot.projects.find((item) => item.projectId === insight.projectId);
-    const [tone, label] = INSIGHT_SEVERITY[insight.code] ?? [null, "提示"];
-    const copy = el("button", { className: "copy-button", text: "复制", attrs: { type: "button" } });
-    copy.addEventListener("click", () => copyCommand(copy, insight.command));
-    return el("article", { className: "insight" }, [
-      el("div", { className: "insight-head" }, [
-        chip(tone, label),
-        el("a", { className: "insight-project", text: project?.displayName ?? insight.projectId, attrs: { href: `#project=${insight.projectId}` } }),
+  const names = new Map(snapshot.projects.map((project) => [project.projectId, project.displayName]));
+  const showProject = new Set(insights.map((insight) => insight.projectId)).size > 1 || snapshot.projects.length > 1;
+  const groups = [...INSIGHT_GROUPS, OTHER_GROUP]
+    .map((group) => ({ group, items: insights.filter((insight) => insightGroup(insight.code) === group) }))
+    .filter(({ items }) => items.length > 0);
+  const panels = groups.map(({ group, items }) => {
+    const sorted = group.ranked ? [...items].sort((left, right) => right.count - left.count) : items;
+    const sharedCommand = new Set(sorted.map((insight) => insight.command)).size === 1 ? sorted[0].command : null;
+    const uncertainty = [...new Set(sorted.map((insight) => insight.uncertainty))];
+    const max = Math.max(1, ...sorted.map((insight) => insight.count ?? 0));
+    const titleId = `insight-group-${group.code ?? "other"}`;
+    const head = el("div", { className: "panel-head" }, [
+      el("div", {}, [
+        el("div", { className: "group-title" }, [chip(group.tone, group.label), el("h2", { className: "panel-title", text: group.title, attrs: { id: titleId } })]),
+        ...uncertainty.map((line) => el("p", { className: "panel-sub", text: line })),
       ]),
-      el("h2", { className: "insight-title", text: insight.summary }),
-      el("dl", {}, [
-        el("dt", { text: "证据" }), el("dd", { text: insight.evidence }),
-        el("dt", { text: "不确定性" }), el("dd", { text: insight.uncertainty }),
-      ]),
-      el("div", { className: "command-row" }, [el("code", { className: "command", text: insight.command }), copy]),
+      el("span", { className: "count", text: String(sorted.length + (overflow[group.code] ?? 0)) }),
     ]);
+    const content = [head];
+    if (sharedCommand) content.push(el("div", { className: "group-command" }, [el("span", { className: "group-command-label", text: "建议命令" }), copyRow(sharedCommand)]));
+    content.push(el("ul", { className: "rank-list" }, sorted.map((insight) => insightRow(insight, group, {
+      max,
+      showProject,
+      showCommand: !sharedCommand,
+      projectName: names.get(insight.projectId) ?? insight.projectId,
+    }))));
+    if (overflow[group.code]) content.push(el("p", { className: "panel-sub", text: `另有 ${overflow[group.code]} 项次数较少，未在此列出。` }));
+    return el("section", { className: "panel", attrs: { "aria-labelledby": titleId } }, content);
   });
-  $("insight-list").replaceChildren(...items);
+  $("insight-list").replaceChildren(...panels);
 }
 
 // 项目详情
