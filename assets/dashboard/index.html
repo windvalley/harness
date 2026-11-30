@@ -170,6 +170,21 @@
               </div>
               <div id="chart-rates" class="chart-slot"></div>
             </section>
+            <section class="panel" aria-labelledby="heatmap-title">
+              <div class="panel-head">
+                <div>
+                  <h2 id="heatmap-title" class="panel-title">每日流程节奏</h2>
+                  <p class="panel-sub">按 UTC 日与事件类型计数。每行各自按自身最大值着色，不同行之间的深浅不能直接比较</p>
+                </div>
+                <div id="heatmap-legend"></div>
+              </div>
+              <div id="heatmap" class="chart-slot"></div>
+              <p id="heatmap-note" class="panel-sub" hidden></p>
+              <details class="data-view">
+                <summary>查看表格数据</summary>
+                <div id="heatmap-table"></div>
+              </details>
+            </section>
             <section class="panel" aria-labelledby="funnel-title">
               <div class="panel-head">
                 <div>

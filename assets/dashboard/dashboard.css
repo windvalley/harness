@@ -473,6 +473,8 @@ table.data thead th > button {
 table.data thead th > button:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
 table.data thead th[aria-sort="ascending"] > button::after { content: " ▲"; font-size: 9px; color: var(--series-1); }
 table.data thead th[aria-sort="descending"] > button::after { content: " ▼"; font-size: 9px; color: var(--series-1); }
+table.data thead th:not(:has(> button)) { padding: 10px 14px; }
+table.data thead th.num, table.data thead th[data-type="number"] > button { text-align: end; }
 table.data tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
 table.data tbody th { font-weight: 500; white-space: nowrap; }
 table.data tbody th a { color: var(--ink); font-weight: 550; }
@@ -562,6 +564,37 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
 .tooltip-name { color: var(--ink-2); }
 .tooltip-value { margin-inline-start: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tooltip-empty { margin: 0; color: var(--ink-3); }
+
+/* 热力图 */
+.chart .heat-cell { stroke: none; pointer-events: all; }
+.chart .heat-none { fill: none; stroke: var(--line); stroke-width: 1; }
+.chart .heat-0 { fill: var(--surface-2); }
+.chart .heat-1 { fill: color-mix(in srgb, var(--series-1) 24%, var(--surface)); }
+.chart .heat-2 { fill: color-mix(in srgb, var(--series-1) 44%, var(--surface)); }
+.chart .heat-3 { fill: color-mix(in srgb, var(--series-1) 70%, var(--surface)); }
+.chart .heat-4 { fill: var(--series-1); }
+.chart .heat-cell.active { stroke: var(--ink); stroke-width: 1.5; }
+.chart .heat-cell:focus-visible { outline: none; stroke: var(--ink); stroke-width: 2; }
+.heat-scale { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; font-size: 12px; color: var(--ink-2); }
+.heat-swatch { display: inline-block; flex: none; inline-size: 12px; block-size: 12px; border-radius: 3px; }
+.heat-swatch + span { margin-inline-end: 8px; }
+.heat-swatch.heat-none { border: 1px solid var(--line-strong); }
+.heat-swatch.heat-0 { background: var(--surface-2); }
+.heat-swatch.heat-1 { background: color-mix(in srgb, var(--series-1) 24%, var(--surface)); }
+.heat-swatch.heat-2 { background: color-mix(in srgb, var(--series-1) 44%, var(--surface)); }
+.heat-swatch.heat-3 { background: color-mix(in srgb, var(--series-1) 70%, var(--surface)); }
+.heat-swatch.heat-4 { background: var(--series-1); }
+.data-view { margin-block-start: 12px; }
+.data-view summary { display: flex; align-items: center; min-block-size: var(--target); cursor: pointer; font-size: 12.5px; color: var(--ink-2); }
+.data-view[open] summary { margin-block-end: 8px; }
+@media (forced-colors: active) {
+  .chart .heat-0 { fill: none; stroke: GrayText; }
+  .chart .heat-1, .chart .heat-2, .chart .heat-3, .chart .heat-4 { fill: Highlight; }
+  .chart .heat-1 { fill-opacity: 0.3; }
+  .chart .heat-2 { fill-opacity: 0.55; }
+  .chart .heat-3 { fill-opacity: 0.8; }
+  .heat-swatch { border: 1px solid CanvasText; }
+}
 
 /* 洞察 */
 .insight-list { display: grid; gap: 12px; }
@@ -677,6 +710,8 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
   .insight dl { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .insight dt { margin-block-start: 4px; }
   .search input { inline-size: 11rem; }
+  .panel-head { flex-wrap: wrap; }
+  .heat-scale { justify-content: flex-start; }
 }
 
 @container (width < 760px) {
