@@ -198,10 +198,6 @@ svg { flex: none; }
 .navigation a:hover { background: var(--surface-2); color: var(--ink); text-decoration: none; }
 .navigation a[aria-current="page"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
 .navigation a[aria-current="page"] .icon { color: var(--series-1); }
-.sidebar-foot { margin-block-start: auto; display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
-.sidebar-note { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
-.sidebar-badge { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 11.5px; color: var(--ink-3); }
-.pulse { inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 18%, transparent); }
 
 /* 顶栏 */
 .topbar {
@@ -219,7 +215,6 @@ svg { flex: none; }
   backdrop-filter: blur(10px);
   border-block-end: 1px solid var(--line);
 }
-.eyebrow { margin: 0 0 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: var(--ink-3); }
 .headings h1 { margin: 0; font-size: clamp(1.3rem, 1.1rem + 0.6vw, 1.55rem); font-weight: 650; }
 .meta { margin: 4px 0 0; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -270,6 +265,8 @@ svg { flex: none; }
 .button:hover { background: var(--surface-2); }
 .button:disabled { opacity: 0.55; cursor: default; }
 .button[aria-busy="true"] .icon { animation: spin 0.9s linear infinite; }
+.icon-button { justify-content: center; inline-size: 34px; padding: 0; color: var(--ink-2); }
+.icon-button:hover { color: var(--ink); }
 
 .loading-bar {
   block-size: 2px;
@@ -694,7 +691,6 @@ table.data .num { text-align: end; font-variant-numeric: tabular-nums; }
   .navigation ul { flex-direction: row; flex-wrap: nowrap; gap: 4px; }
   .navigation a { flex: none; }
   .brand { flex: none; }
-  .sidebar-foot { display: none; }
   .topbar { position: static; padding: 14px 16px 12px; }
   main { padding: 16px 16px 44px; }
   .grid-main { grid-template-columns: minmax(0, 1fr); }

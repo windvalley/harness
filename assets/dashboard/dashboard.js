@@ -4,7 +4,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const THEME_KEY = "harness-dashboard-theme";
 const VIEW_TITLES = {
   overview: "harness 使用概览",
-  projects: "项目使用差异",
+  projects: "项目",
   trends: "整体流程趋势",
   insights: "问题与改进",
 };
@@ -592,7 +592,7 @@ function renderActivity(snapshot) {
   $("activity").replaceChildren(el("ul", { className: "bar-list" }, rows));
 }
 
-// 项目比较
+// 项目列表
 function cell(value, label, raw, className = "") {
   return el("td", { text: String(value), className, attrs: { "data-label": label, "data-value": raw ?? (typeof value === "number" ? value : "") } });
 }
