@@ -212,3 +212,25 @@ test("分支不存在时列出候选分支，不把 git 的 fatal 原文抛给�
   assert.match(wrong.stderr, /可能是想传这些分支之一: task\/outcomes/);
   assert.doesNotMatch(wrong.stderr, /fatal:/);
 });
+
+test("不带 --branch 直接验证当前 HEAD 不崩溃，主分支与任务分支都给出确定结果", () => {
+  const repo = setup([check("first", "process.exit(0)")]);
+  const onMain = repo.cli("verify");
+  assert.equal(onMain.status, 0, onMain.stderr);
+  assert.match(onMain.stderr, /验证结果: passed/);
+  git(repo.root, "checkout", "-q", "task/outcomes");
+  const onTask = repo.cli("verify");
+  assert.equal(onTask.status, 0, onTask.stderr);
+  assert.doesNotMatch(onTask.stderr, /TypeError/);
+  assert.match(onTask.stderr, /验证结果: passed/);
+  assert.match(onTask.stderr, /PASS first/);
+});
+
+test("不带 --branch 时失败的检查仍然报告失败，不因跳过任务上下文而放行", () => {
+  const repo = setup([check("first", "process.exit(7)")]);
+  git(repo.root, "checkout", "-q", "task/outcomes");
+  const result = repo.cli("verify");
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /TypeError/);
+  assert.match(result.stderr, /FAIL first/);
+});

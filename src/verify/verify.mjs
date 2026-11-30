@@ -471,13 +471,14 @@ export async function verify({
     const acceptanceText = gateBranch
       ? showBlob(root, headCommit, acceptancePath(project, gateBranch)) ?? showBlob(root, baseOfHead, acceptancePath(project, gateBranch))
       : null;
-    for (const phase of ["pre-merge", "post-merge"]) {
+    // 授权、必需证据、外部证据与合并后义务都以任务分支名为键；不带 --branch 时没有任务上下文，直接跳过。
+    for (const phase of gateBranch ? ["pre-merge", "post-merge"] : []) {
       for (const item of requiredEvidencePlanProblems({ project, root, branch: gateBranch, at: headCommit, acceptanceText, changed, phase })) {
         invalid.push({ ...item, def: digest(item.id), fix: item.howToVerify });
       }
     }
     const attested = [];
-    for (const item of [...notExecuted]) {
+    for (const item of gateBranch ? [...notExecuted] : []) {
       const found = readAttestation({ root, branch: gateBranch, check: project.verify.checks.find((check) => check.id === item.id), head: headCommit });
       if (!found.ok) {
         if (found.code === "stale") item.reason = `${item.reason}；${found.reason}`;
@@ -490,7 +491,7 @@ export async function verify({
       const check = project.verify.checks.find((candidate) => candidate.id === item.id);
       return { ...item, check, scope: checkScopeDigest(root, headCommit, check) };
     });
-    const acceptanceProblem = postMergeAcceptanceProblem({ root, project, branch: gateBranch, head: headCommit, base: baseCommit, postMerge: postMergeRequirements });
+    const acceptanceProblem = gateBranch ? postMergeAcceptanceProblem({ root, project, branch: gateBranch, head: headCommit, base: baseCommit, postMerge: postMergeRequirements }) : null;
     if (acceptanceProblem) invalid.push(acceptanceProblem);
     for (const problem of testEvidenceProblems(project.verify)) invalid.push({ ...problem, def: digest(problem.id === TDD_ID ? project.verify.testFirst : project.verify.coverage) });
     const testEvidence = testEvidenceChecks(project.verify)
