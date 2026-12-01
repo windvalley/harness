@@ -43,6 +43,24 @@ export function planSettings(config) {
   return { ...DEFAULTS, ...(config?.intent?.plan ?? {}) };
 }
 
+/**
+ * 方案待授权时仍然可写的路径：方案目录、验收清单目录，加上项目自定义的方案标记所在目录。
+ * 规则里的 allow 是随版本分发的固定值，项目改了 intent.plan.markers 或 intent.dir 之后，
+ * 这里按配置补上对应目录，避免“方案写在自定义目录里，却被自己的写保护拦住”。
+ */
+export function planWriteAllow(config) {
+  const settings = planSettings(config);
+  const allow = [".harness/acceptance/**"];
+  const dir = config?.intent?.dir ?? "acceptance";
+  if (typeof dir === "string" && dir) allow.push(`.harness/${dir.replace(/^\/+|\/+$/g, "")}/**`);
+  for (const marker of settings.markers) {
+    if (typeof marker !== "string") continue;
+    const cut = marker.lastIndexOf("/");
+    if (cut >= 0) allow.push(`${marker.slice(0, cut)}/**`);
+  }
+  return [...new Set(allow)];
+}
+
 // 风险信号：paths 命中要人确认（T2），deps 命中要实施授权（T1，启用 plan-first 时生效）。
 // mode: enforce（默认）按上面执行；observe 只记录命中的信号、不拦截，用来在真实项目里先看误报再决定要不要执行。
 // exclude 只豁免 paths：测试夹具、说明文档放在敏感目录里不该要人确认；deps 不受它影响，免得项目自己加进去的依赖清单被误豁免。

@@ -79,7 +79,14 @@
         { "kind": "shell", "command": "git merge main", "expect": "allow", "onMainBranch": false },
         { "kind": "shell", "command": "git update-ref refs/heads/main abc", "expect": "deny", "rule": "main-ref-plumbing" },
         { "kind": "shell", "command": "git push origin main", "expect": "deny", "rule": "main-ref-plumbing" },
-        { "kind": "shell", "command": "git push -u origin task/x", "expect": "allow" }
+        { "kind": "shell", "command": "git push origin \"main\"", "expect": "deny", "rule": "main-ref-plumbing" },
+        { "kind": "shell", "command": "git push --mirror origin", "expect": "deny", "rule": "main-ref-plumbing" },
+        { "kind": "shell", "command": "git push --all origin", "expect": "deny", "rule": "main-ref-plumbing" },
+        { "kind": "shell", "command": "git push -u origin task/x", "expect": "allow" },
+        { "kind": "shell", "command": "git push origin feature/main-config", "expect": "allow" },
+        { "kind": "shell", "command": "git \"stash\"", "expect": "deny", "rule": "git-stash" },
+        { "kind": "shell", "command": "rm -f .git/refs/heads/main", "expect": "deny", "rule": "git-internals-write" },
+        { "kind": "shell", "command": "cat .git/config", "expect": "allow" }
       ]
     },
     {
@@ -92,6 +99,7 @@
         { "kind": "shell", "command": "HARNESS_STORE=/tmp/x .harness/bin/harness merge --branch a", "expect": "deny", "rule": "harness-bypass-switches" },
         { "kind": "shell", "command": "HARNESS_VERSION=0.3.0 .harness/bin/harness merge --branch a", "expect": "deny", "rule": "harness-bypass-switches" },
         { "kind": "shell", "command": "git config core.hooksPath /dev/null", "expect": "deny", "rule": "harness-bypass-switches" },
+        { "kind": "shell", "command": "git commit -m \"docs: 记录 HARNESS_MAIN_BYPASS 的用途\"", "expect": "allow" },
         { "kind": "write", "path": ".harness/bin/harness", "content": "x", "expect": "deny", "rule": "protect-executor-entry" },
         { "kind": "write", "path": ".agents/hooks.json", "content": "x", "expect": "deny", "rule": "protect-executor-entry" },
         { "kind": "write", "path": "frontend/.husky/pre-commit", "content": "x", "expect": "deny", "rule": "protect-executor-entry" },

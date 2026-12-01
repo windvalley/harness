@@ -208,6 +208,34 @@ describe("命令判定", () => {
     assert.ok(denies({ kind: "shell", command: "HARNESS_MERGE_TOKEN=1 git commit -m x" }));
   });
 
+  test("命令名上的引号与转义不构成绕过，提交信息里提到被禁命令仍放行", () => {
+    for (const command of ["git \"stash\"", "git st\\ash", "git \"push\" origin main", "git push origin \"main\"", "git push origin ma\\in"]) {
+      assert.ok(denies({ kind: "shell", command }), command);
+    }
+    // 整串规则里的引号内容若是成句的正文（提交信息、--note 原话），不算使用被禁开关。
+    assert.equal(denies({ kind: "shell", command: "git commit -m \"docs: 记录 HARNESS_MAIN_BYPASS 的用途\"" }), false);
+    assert.equal(denies({ kind: "shell", command: "git commit -m \"feat(x): 说明 HARNESS_STORE 与 HARNESS_VERSION\"" }), false);
+    assert.ok(denies({ kind: "shell", command: "HARNESS_MAIN_BYPASS=1 git commit -m x" }));
+  });
+
+  test("批量推送会把主分支一起推上去，任务分支名里的 main 不误拦", () => {
+    for (const command of ["git push --all origin", "git push --mirror origin", "git push origin --all", "git push origin +main", "git push origin HEAD:main"]) {
+      assert.ok(denies({ kind: "shell", command }), command);
+    }
+    for (const command of ["git push -u origin feature/main-config", "git push origin main-feature", "git push -u origin task/x"]) {
+      assert.equal(denies({ kind: "shell", command }), false, command);
+    }
+  });
+
+  test("直接改写 .git 里的引用、配置与钩子被拦，读取不受影响", () => {
+    for (const command of ["echo x > .git/refs/heads/main", "echo x >> .git/packed-refs", "rm -f .git/refs/heads/main", "cp a .git/hooks/pre-commit", "sed -i s/a/b/ .git/config"]) {
+      assert.ok(denies({ kind: "shell", command }), command);
+    }
+    for (const command of ["cat .git/config", "git log --oneline -3", "ls .git/refs/heads"]) {
+      assert.equal(denies({ kind: "shell", command }), false, command);
+    }
+  });
+
   test("私钥读取不能换成命令，开发环境的环境文件可以用命令处理", () => {
     for (const command of ["cat keys/server.pem", "grep X ~/.ssh/id_rsa", "cat ~/.local/share/harness/evidence.key", "base64 credentials-prod.json"]) {
       assert.ok(denies({ kind: "shell", command }), command);
@@ -224,6 +252,31 @@ describe("命令判定", () => {
     assert.ok(denies({ kind: "search", glob: "**/*.pem" }));
     assert.equal(denies({ kind: "search", path: ".env" }), false);
     assert.equal(denies({ kind: "search", path: "src" }), false);
+  });
+
+  test("自定义读保护规则同样约束只有 glob 的搜索", () => {
+    const custom = resolvePolicy({
+      presets: ["secrets"],
+      rules: [{ id: "secret-dir", kind: "read-protect", paths: ["secret/**", "**/*.pem"], allow: [], reason: "内部资料", fix: "换目录" }],
+    });
+    const decideCustom = (call) => evaluateCall({ policy: custom, root: tmpRoot(), call, context: {} });
+    assert.equal(decideCustom({ kind: "search", glob: "secret/**" }).decision, "deny");
+    assert.equal(decideCustom({ kind: "search", glob: "*.pem" }).decision, "deny");
+    assert.equal(decideCustom({ kind: "search", glob: "src/**" }).decision, "allow");
+    assert.equal(decideCustom({ kind: "search", path: "src" }).decision, "allow");
+  });
+
+  test("MultiEdit 的每段替换内容都参与内容禁止判定", () => {
+    const payload = {
+      tool_name: "MultiEdit",
+      tool_input: {
+        file_path: "src/app.js",
+        edits: [{ old_string: "a", new_string: "const x = 1;" }, { old_string: "b", new_string: "eval(input)" }],
+      },
+    };
+    const normalized = claude.normalize(payload);
+    assert.match(normalized.call.content, /eval\(input\)/);
+    assert.equal(normalized.call.content.startsWith("const x = 1;"), true);
   });
 
   test("执行器入口的命令行保护覆盖整个目录，同名前缀的其他目录不受影响", () => {

@@ -37,6 +37,7 @@
       "id": "harness-bypass-switches",
       "kind": "shell-forbid",
       "scope": "whole",
+      "dequote": "words",
       "patterns": [
         "HARNESS_MERGE_TOKEN",
         "HARNESS_DATA_DIR",
@@ -50,6 +51,16 @@
       ],
       "reason": "这些开关会让门禁失效，只能由人在自己的终端设置",
       "fix": "不要设置或读取这些变量；确需应急请告知用户并由用户在自己的终端执行"
+    },
+    {
+      "id": "git-internals-write",
+      "kind": "shell-forbid",
+      "patterns": [
+        "(?:>>?|\\btee\\b[^|;&]*|\\bsed\\s+-[^|;&]*i[^|;&]*|\\bcp\\b|\\bmv\\b|\\binstall\\b|\\btruncate\\b|\\bdd\\s[^|;&]*of=)[^|;&]*\\.git/(?:refs|packed-refs|config|hooks|HEAD|ORIG_HEAD|index)(?=[/\\s\"']|$)",
+        "\\brm\\s+[^|;&]*\\.git/(?:refs|packed-refs|config|hooks)(?=[/\\s\"']|$)"
+      ],
+      "reason": "直接改 .git 里的引用、配置或钩子会绕过 git 钩子和受控合并，且不留下可核对的记录",
+      "fix": "本地主分支只通过 harness merge 或 harness sync 更新；提交用 git 命令，不要直接改写 .git 内部文件；确需整库维护请由人在自己的终端执行"
     },
     {
       "id": "key-rotate-human-only",

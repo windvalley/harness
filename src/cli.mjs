@@ -7,8 +7,8 @@ import { acceptancePath, deliverySettings, describeDelivery, loadCurrentProject,
 import { changedPaths, currentBranch, git, gitOk, isLinkedWorktree, mainWorktreeRoot, mergeBase, refExists, repoRoot, resolveCommit, showBlob } from "./lib/git.mjs";
 import { keyStatus, readLedger, rotateKey, scanRecords } from "./lib/store.mjs";
 import { resolvePolicy, ruleStats } from "./policy/resolve.mjs";
-import { evaluateCall } from "./policy/engine.mjs";
-import { guard, hookContext, renderDenial } from "./adapters/index.mjs";
+import { policyProblems } from "./policy/schema.mjs";
+import { guard, hookContext, judgeCall, renderDenial } from "./adapters/index.mjs";
 import { claude } from "./adapters/claude.mjs";
 import { codex } from "./adapters/codex.mjs";
 import { dsh } from "./adapters/dsh.mjs";
@@ -871,15 +871,28 @@ function cmdCheck(argv) {
       ignored: { type: "boolean", default: false },
     },
   });
-  const project = loadTrustedProject(process.cwd());
-  const resolved = resolvePolicy(project.policy);
-  const call =
-    values.kind === "shell"
-      ? { kind: "shell", command: values.command ?? "" }
-      : { kind: values.kind, path: values.path, content: values.content, glob: values.glob };
-  const context = { onMainBranch: values["on-main"], linkedWorktree: values["linked-worktree"], ignored: values.ignored };
-  const result = evaluateCall({ policy: resolved, root: project.root, call, context, mainRef: mainBranch(project) });
-  if (result.decision === "deny") {
+  const adapter = {
+    name: "check",
+    normalize: () => ({
+      call:
+        values.kind === "shell"
+          ? { kind: "shell", command: values.command ?? "" }
+          : { kind: values.kind, path: values.path, content: values.content, glob: values.glob },
+      tool: `check:${values.kind}`,
+    }),
+  };
+  // 没有给出显式位置时按当前目录的真实落点判定：与实时拦截走同一条路径，
+  // 否则 --on-main 这类开关与真实分支、Worktree、方案状态不一致，自查结论会和钩子相反。
+  const explicit = values["on-main"] || values["linked-worktree"] || values.ignored;
+  const payload = {
+    context: explicit ? { onMainBranch: values["on-main"], linkedWorktree: values["linked-worktree"], ignored: values.ignored } : {},
+  };
+  const { decision, result, message } = judgeCall({ adapter, payload });
+  if (decision === "error") {
+    process.stderr.write(`${message}\n`);
+    return 2;
+  }
+  if (decision === "deny") {
     process.stderr.write(`${formatDenialText(result)}\n`);
     return 1;
   }
@@ -1467,7 +1480,14 @@ export async function main(argv) {
         print(`预设: ${stats.presets.join(", ") || "无"}  规则 ${stats.total} 条`);
         for (const [kind, count] of Object.entries(stats.byKind)) print(`  ${kind}: ${count}`);
         for (const rule of resolved.rules) print(`  ${rule.id}  [${rule.kind}]${rule.when ? ` when=${rule.when}` : ""}${rule.preset ? `  preset=${rule.preset}` : ""}`);
-        return 0;
+        // 拼错的 kind 或字段名会让规则静默失效，列完规则再报一次；这里只提示，判定照常进行。
+        const problems = policyProblems(resolved);
+        if (problems.length > 0) {
+          print("");
+          print(`规则配置有问题（${problems.length} 处），相关规则不会按预期生效:`);
+          for (const problem of problems) print(`  - ${problem}`);
+        }
+        return problems.length > 0 ? 1 : 0;
       }
       case "metrics": {
         const { values } = parseArgs({ args: rest, options: { days: { type: "string" }, all: { type: "boolean", default: false }, json: { type: "boolean", default: false }, "capture-health": { type: "boolean", default: false } } });
