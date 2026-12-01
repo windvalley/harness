@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { acceptancePath, loadGateProject, mainBranch, trustedMainRef } from "../lib/config.mjs";
-import { acceptanceDigest, describeAcceptanceChange, describeEvidenceChange, hasSectionedDigest, sectionLineChanges, sectionText } from "../lib/acceptance.mjs";
+import { acceptanceDigest, describeAcceptanceChange, describeEvidenceChange, evidenceOnlyContractChange, hasSectionedDigest, sectionLineChanges, sectionText } from "../lib/acceptance.mjs";
 import { matchAny } from "../lib/glob.mjs";
 import { changedPaths, git, mergeBase, refExists, resolveCommit, showBlob } from "../lib/git.mjs";
 import { redact } from "../lib/redact.mjs";
@@ -11,6 +11,7 @@ import { agentAfterConsent, humanExecutes } from "../lib/next-step.mjs";
 import { appendLedger, readRecord, writeRecord } from "../lib/store.mjs";
 import { postMergeHits } from "../verify/checks.mjs";
 import { prepareGrant, readGrant, stageApprovalProblem, stageLanding, writeGrant } from "./stages.mjs";
+import { evidenceDefinitionProblems } from "../verify/required.mjs";
 
 export const PLAN_KIND = "plan";
 export const PLAN_PRESET = "plan-first";
@@ -84,31 +85,38 @@ function recordKey(branch) {
 /**
  * 方案是否已有实施授权：用户在对话里表达开始实施的意思后，由 Agent 照录原话记录。
  * 新任务绑定唯一 contract.md，实施细节可继续修订；旧记录没有契约时保持整份验收清单绑定。
- * 核心材料变化后须由人针对新 hash 确认；多阶段记录还要通过阶段校验，at 缺省用分支名。
+ * 授权材料在授权后变化时返回 stale：实施可以继续，交付前须由人针对新内容确认；checks 给出时，
+ * 只删除本来不可执行的必需证据声明属于机械修订，不使授权失效。
+ * 多阶段记录还要通过阶段校验，at 缺省用分支名。
  */
-export function approvalState({ root, branch, acceptanceText, at, contractText = undefined }) {
+export function approvalState({ root, branch, acceptanceText, at, contractText = undefined, checks = undefined }) {
   const found = readRecord(root, PLAN_KIND, recordKey(branch));
   if (!found.ok) return { approved: false, reason: found.code === "missing" ? "还没有记录用户的实施授权" : found.reason };
   if (found.record.branch !== branch) return { approved: false, reason: `授权记录属于分支 ${found.record.branch}` };
   if (found.record.contractHash) {
     const text = contractText !== undefined ? contractText : showBlob(root, at ?? branch, found.record.contractPath);
-    if (text === null) return { approved: false, reason: `缺少核心授权契约 ${found.record.contractPath}` };
+    if (text === null) return { approved: false, stale: true, reason: `缺少核心授权契约 ${found.record.contractPath}` };
     if (sha(text) !== found.record.contractHash) {
+      const before = restoreContract({ root, record: found.record });
+      const mechanical = before === null ? null : evidenceOnlyContractChange(before, text, checks);
+      if (mechanical) {
+        return { approved: true, record: found.record, mechanical: mechanical.removed.map((item) => `${item.id}(${item.phase})`) };
+      }
       const change = describeAcceptanceChange(found.record.contractLines ?? [], acceptanceDigest(text));
-      const evidenceChange = describeEvidenceChange(restoreContract({ root, record: found.record }), text);
+      const evidenceChange = describeEvidenceChange(before, text);
       const detail = [change, evidenceChange].filter(Boolean).join("；");
-      return { approved: false, reason: `核心授权契约在授权后改过${detail ? `（${detail}）` : ""}，需要向用户说明改动并由人确认新契约` };
+      return { approved: false, stale: true, reason: `核心授权契约在授权后改过${detail ? `（${detail}）` : ""}，需要向用户说明改动并在交付前由人确认最终契约` };
     }
   } else {
-    if (acceptanceText === null || acceptanceText === undefined) return { approved: false, reason: "缺少验收清单" };
+    if (acceptanceText === null || acceptanceText === undefined) return { approved: false, stale: true, reason: "缺少验收清单" };
     if (found.record.acceptanceHash !== sha(acceptanceText)) {
       // 只报“改过”会让人自己 diff；有可比的摘要时顺带说清改了哪个章节、增删几条。
-      return { approved: false, reason: `授权之后验收清单又改过${describeChange({ root, record: found.record, acceptanceText })}，需要向用户说明改动并重新取得同意` };
+      return { approved: false, stale: true, reason: `授权之后验收清单又改过${describeChange({ root, record: found.record, acceptanceText })}，需要向用户说明改动并重新取得同意` };
     }
   }
   if (found.record.stages) {
     const problem = stageApprovalProblem({ root, branch, link: found.record.stages, acceptanceText, at });
-    if (problem) return { approved: false, reason: problem };
+    if (problem) return { approved: false, stale: true, reason: problem };
   }
   return { approved: true, record: found.record };
 }
@@ -239,7 +247,7 @@ export function riskHints({ root, project, base, head, branch }) {
       const reapproval = reapprovalGuidance({ root, branch });
       if (reapproval) {
         const stale = staleApproval({ root, project, branch }) ?? state?.reason ?? "授权记录无效";
-        lines.push(`RISK 实施授权已失效: ${stale}。${reapproval}`);
+        lines.push(`RISK 实施授权已失效: ${stale}。实施可以继续，交付前由人确认新内容：${reapproval}`);
       } else {
         lines.push(`RISK 要实施授权: ${risk.reasons.join("；")}。先写方案并向用户说明，${agentAfterConsent("同意实施", `harness approve --branch ${branch} --yes --note "<用户原话>"`)}，用户无需执行命令；改动本不该这么大时，现在拆小或撤掉无关改动`);
         // 已有记录但已失效时，最贵的错误是 Agent 以为还能合并；这里直接说出失效原因。
@@ -257,7 +265,7 @@ export function riskHints({ root, project, base, head, branch }) {
 function currentApproval({ root, project, branch }) {
   try {
     const text = showBlob(root, branch, acceptancePath(project, branch));
-    return approvalState({ root, branch, acceptanceText: text });
+    return approvalState({ root, branch, acceptanceText: text, checks: project.verify.checks });
   } catch {
     return null;
   }
@@ -269,7 +277,7 @@ function staleApproval({ root, project, branch }) {
     // 清单被删除时把 null 交给 approvalState：它能区分“从没授权”和“授权过但清单没了”，
     // 提前返回会把后者说成普通的“要实施授权”，把真正的原因吞掉。
     const text = showBlob(root, branch, acceptancePath(project, branch));
-    const state = approvalState({ root, branch, acceptanceText: text });
+    const state = approvalState({ root, branch, acceptanceText: text, checks: project.verify.checks });
     if (state.approved || /还没有记录用户的实施授权/.test(state.reason)) return null;
     return state.reason.replace(/，需要向用户说明改动并重新取得同意$/, "");
   } catch {
@@ -280,6 +288,7 @@ function staleApproval({ root, project, branch }) {
 /**
  * 实时拦截用：任务 Worktree 里写了实施方案、还没有授权记录时返回 true。
  * 方案按工作区判断（含未提交与未跟踪的文件），Agent 刚写完方案、还没提交时同样生效。
+ * 已授权后契约或验收材料再改只影响交付前的人工确认，不再冻结实施。
  */
 export function worktreePlanPending({ root, branch, project }) {
   if (!branch || ["main", "master"].includes(branch)) return false;
@@ -300,7 +309,8 @@ export function worktreePlanPending({ root, branch, project }) {
   const contractPath = approvalRecord(root, branch)?.contractPath;
   const contractFile = contractPath ? join(root, contractPath) : null;
   const contractText = contractFile ? (existsSync(contractFile) ? readFileSync(contractFile, "utf8") : null) : undefined;
-  return !approvalState({ root, branch, acceptanceText: text, contractText }).approved;
+  const state = approvalState({ root, branch, acceptanceText: text, contractText, checks: project.verify.checks });
+  return !state.approved && !state.stale;
 }
 
 /** 记录授权前的方案摘要，只读。 */
@@ -344,7 +354,7 @@ export function planSummary({ cwd, branch }) {
     enforced: planEnforced(project.policy),
     postMerge: postMergeHits({ verify: project.verify, changed: paths }),
     bootstrap: Boolean(project.bootstrap),
-    approval: approvalState({ root, branch, acceptanceText: acceptance }),
+    approval: approvalState({ root, branch, acceptanceText: acceptance, checks: project.verify.checks }),
   };
 }
 
@@ -387,6 +397,11 @@ export function planApprovalPreflight({ cwd, branch, stages = null, stage = null
   // 已有记录的任务（含旧记录）不受影响，按原语义重新确认。
   const missingContract = !hadApproval && !authorizedContractPath;
   const confirmationCommand = `harness approve --branch ${branch} --yes --note "<用户针对本次差异的新确认>" --confirm-contract ${confirmationHash}${stages ? ` --stages ${stages}${stage ? ` --stage ${stage}` : ""}` : ""}`;
+  // 新任务首次记录授权前就把不可执行的必需证据声明指出来：契约提交后再改要人重新确认，代价高得多。
+  // 校验对象与授权写入后 verify 读取的一致：有契约时读契约，没有契约的旧式任务读验收清单。
+  const project = loadGateProject(cwd, { branch });
+  const evidenceText = authorizedContractPath ? authorizedContract : showBlob(summary.root, summary.branchCommit, summary.acceptancePath);
+  const evidenceProblems = hadApproval ? [] : evidenceDefinitionProblems({ checks: project.verify.checks, text: evidenceText });
   return {
     summary,
     link,
@@ -399,6 +414,7 @@ export function planApprovalPreflight({ cwd, branch, stages = null, stage = null
     requiresHumanConfirmation,
     confirmationCommand,
     missingContract,
+    evidenceProblems,
   };
 }
 
@@ -443,8 +459,12 @@ export function approvePlan({ cwd, branch, note = "", stages = null, fromStages 
     requiresHumanConfirmation,
     confirmationCommand,
     missingContract,
+    evidenceProblems,
   } = preflight;
   if (missingContract) throw new Error(MISSING_CONTRACT);
+  if (evidenceProblems.length > 0) {
+    throw new Error(`核心契约或验收清单里的必需证据声明不可执行：${evidenceProblems.map((item) => `${item.id}: ${item.reason}`).join("；")}。按 verify.json 的 extended 检查 ID 改正并提交后再记录授权`);
+  }
   const by = userInfo().username;
   const approvedAt = new Date().toISOString();
   if (requiresHumanConfirmation && confirmContract !== confirmationHash) {

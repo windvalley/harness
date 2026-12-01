@@ -299,12 +299,13 @@ export async function checkGates({ project, root, branch, log = console.error, l
   const confirmed = confirmRecord.ok && confirmRecord.record.decision === "approve";
   const needsPlan = planEnforced(project.policy) && risk.reasons.length > 0;
   const planState = needsPlan
-    ? approvalState({ root, branch, acceptanceText: showBlob(root, branchCommit, acceptancePath(project, branch)), at: branchCommit })
+    ? approvalState({ root, branch, acceptanceText: showBlob(root, branchCommit, acceptancePath(project, branch)), at: branchCommit, checks: project.verify.checks })
     : { approved: true };
   const planGuidance = !planState.approved ? reapprovalGuidance({ root, branch }) : null;
   const alsoPending = (skip) =>
     [
-      !planState.approved && skip !== "plan" ? `另外还差用户同意实施（${risk.reasons.join("；")}）：${planState.reason}，${planGuidance ?? `${agentAfterConsent("同意实施", `harness approve --branch ${branch} --yes --note "<用户原话>"`)}，用户无需执行命令`}` : null,
+      !planState.approved && planState.stale && skip !== "plan" ? `另外还差人确认授权材料（${risk.reasons.join("；")}）：${planState.reason}，${planGuidance ?? reapprovalGuidance({ root, branch })}` : null,
+      !planState.approved && !planState.stale && skip !== "plan" ? `另外还差用户同意实施（${risk.reasons.join("；")}）：${planState.reason}，${planGuidance ?? `${agentAfterConsent("同意实施", `harness approve --branch ${branch} --yes --note "<用户原话>"`)}，用户无需执行命令`}` : null,
       risk.confirmReasons.length > 0 && !confirmed && skip !== "confirm" ? `另外还差人确认高风险改动（${risk.confirmReasons.join("；")}）：Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}` : null,
     ].filter(Boolean);
   // 门禁改动：需要人确认过这一版内容。
@@ -355,6 +356,18 @@ export async function checkGates({ project, root, branch, log = console.error, l
   let revisions = [];
   if (needsPlan) {
     if (!planState.approved) {
+      // 材料在授权后改过：实施已经拿到授权，这里只拦住交付，由人确认新内容后放行。
+      if (planState.stale) {
+        throw new MergeError(
+          [
+            `这次改动属于先方案后实施的任务（${risk.reasons.join("；")}），授权材料在授权后改过: ${planState.reason}`,
+            `实施可以继续，${when}需要人针对新内容确认：${planGuidance ?? reapprovalGuidance({ root, branch })}`,
+            `确认后，${agentContinues(`harness ${label} --branch ${branch}`)}。`,
+            ...alsoPending("plan"),
+          ].join("\n"),
+          "plan_reconfirm",
+        );
+      }
       throw new MergeError(
         [
           `这次改动属于先方案后实施的任务（${risk.reasons.join("；")}），没有有效的实施授权: ${planState.reason}`,

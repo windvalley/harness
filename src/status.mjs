@@ -299,9 +299,15 @@ export function branchStatus({ cwd, branch }) {
     if (risk.reasons.length === 0) {
       add("plan", "ok", `属于直接实施的范围（代码改动 ${risk.lines} 行），不需要实施授权`);
     } else {
-      const state = approvalState({ root, branch, acceptanceText: showBlob(root, branchCommit, acceptancePath(project, branch)), at: branchCommit });
+      const state = approvalState({ root, branch, acceptanceText: showBlob(root, branchCommit, acceptancePath(project, branch)), at: branchCommit, checks: project.verify.checks });
+      // 交付前的人工确认与缺授权分开：前者不冻结实施，也不该把 Agent 拦在实现中途。
+      const guidance = reapprovalGuidance({ root, branch }) ?? `${agentAfterConsent("同意实施", `harness approve --branch ${branch} --yes --note "<用户原话>"`)}，用户无需执行命令`;
+      const reconfirm = state.stale ? `实施可以继续，${when}需要人确认：${guidance}` : null;
       if (state.approved) {
         add("plan", "ok", `已有实施授权（${risk.reasons.join("；")}；依据：${redact(state.record.note)}）`);
+        if (state.mechanical?.length > 0) {
+          add("plan:mechanical", "info", `授权后删除的必需证据声明本来就不可执行（${state.mechanical.join("、")}），不算契约变化`);
+        }
         let count = null;
         try {
           count = formatRevisionCount(revisionSummary({ root, record: state.record, at: branchCommit }));
@@ -309,9 +315,11 @@ export function branchStatus({ cwd, branch }) {
           count = `授权后修订摘要生成失败：${error.message}`;
         }
         if (count) add("plan:revisions", "info", count);
-      }
-      else {
-        const guidance = reapprovalGuidance({ root, branch }) ?? `${agentAfterConsent("同意实施", `harness approve --branch ${branch} --yes --note "<用户原话>"`)}，用户无需执行命令`;
+      } else if (state.stale) {
+        // 实施已经拿到授权，材料改过只影响交付前的人工确认，不再冻结实施。
+        add("plan", "warn", `${state.reason}；${reconfirm}`);
+        block("plan_reconfirm", "交付前待确认授权材料");
+      } else {
         add("plan", "fail", `${risk.reasons.join("；")}，${state.reason}：${guidance}`);
         block("plan_unapproved", "待实施授权");
       }

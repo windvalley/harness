@@ -353,16 +353,16 @@ describe("多阶段方案授权", () => {
     git(repo.root, "commit", "-q", "-am", "docs(alpha): 调整阶段\n\n- 修改阶段标题");
     git(repo.root, "checkout", "-q", "main");
     let text = status(repo, C1);
-    assert.match(text, /待实施授权/);
+    assert.match(text, /交付前待确认授权材料/);
     assert.match(text, /方案材料在授权后改过，需要向用户说明并重新授权/);
     fakeReviewer(repo, APPROVE);
     assert.equal(repo.cli("verify", "--branch", C1).status, 0);
     assert.equal(repo.cli("review", "--branch", C1).status, 0);
     const refused = repo.cli("merge", "--branch", C1);
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /plan_unapproved/);
+    assert.match(refused.stderr, /plan_reconfirm/);
     assert.notEqual(reviewSource(repo, C1), "approved");
-    assert.equal(stop(repo), null, "失效后等用户重新授权，收尾检查放行");
+    assert.match(stop(repo)?.systemMessage ?? "", /交付前需要你确认/, "失效后交付前要人确认，收尾检查提示用户");
 
     const preview = repo.cli("approve", "--branch", C1, "--stages", FILE, "--stage", "s1");
     assert.equal(preview.status, 0, preview.stderr);
@@ -395,7 +395,7 @@ describe("多阶段方案授权", () => {
     git(repo.root, "commit", "-q", "-am", "docs(alpha): 改核心契约\n\n- 需要重新确认");
     git(repo.root, "checkout", "-q", "main");
     text = status(repo, C1);
-    assert.match(text, /待实施授权/);
+    assert.match(text, /交付前待确认授权材料/);
     assert.match(text, /核心授权契约在授权后改过/);
   });
 
@@ -449,7 +449,7 @@ describe("多阶段方案授权", () => {
     writeFileSync(join(repo.root, acc(D2)), "- 阶段二验收（改）\n");
     git(repo.root, "commit", "-q", "-am", "docs(alpha): 调整清单\n\n- 修改本分支清单");
     git(repo.root, "checkout", "-q", "main");
-    assert.match(status(repo, D2), /待实施授权/);
+    assert.match(status(repo, D2), /交付前待确认授权材料/);
     git(repo.root, "checkout", "-q", D2);
     writeFileSync(join(repo.root, acc(D2)), STAGE_TEXT.s2);
     git(repo.root, "commit", "-q", "-am", "docs(alpha): 改回清单\n\n- 恢复本分支清单");
@@ -460,11 +460,11 @@ describe("多阶段方案授权", () => {
     const original = readFileSync(file, "utf8");
     writeFileSync(file, original.replace(/"approvedAt": "[^"]+"/, '"approvedAt": "2000-01-01T00:00:00.000Z"'));
     let text = status(repo, D2);
-    assert.match(text, /待实施授权/);
+    assert.match(text, /交付前待确认授权材料/);
     assert.match(text, /阶段授权记录无效/);
     rmSync(file);
     text = status(repo, D2);
-    assert.match(text, /待实施授权/);
+    assert.match(text, /交付前待确认授权材料/);
     assert.match(text, /阶段授权记录无效/);
     writeFileSync(file, original);
     assert.match(status(repo, D2), approvedLine);
@@ -487,10 +487,10 @@ describe("多阶段方案授权", () => {
 
     revise("docs/revise-b", { "docs/changes/alpha/s2.md": "- 阶段二验收（修订）\n" }, "s2", "同意修订阶段二");
     let text = status(repo, D2);
-    assert.match(text, /待实施授权/);
+    assert.match(text, /交付前待确认授权材料/);
     assert.match(text, /阶段 s2 的验收清单与方案授权不一致/);
     text = status(repo, "docs/revise-a");
-    assert.match(text, /待实施授权/);
+    assert.match(text, /交付前待确认授权材料/);
     assert.match(text, /已在分支 docs\/revise-b 重新授权/);
 
     revise("docs/revise-c", {}, "s2", "同意恢复阶段二");

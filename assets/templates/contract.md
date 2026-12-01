@@ -16,8 +16,10 @@
 
 ## 必需证据
 
-<!-- 每项证据用一条机器可读注释声明。phase 只能是 pre-merge 或 post-merge；检查 ID 必须存在于 verify.json 的 extended 检查中。未声明的 extended 仍只是披露项。 -->
-<!-- harness:evidence id="browser-ui" phase="pre-merge" -->
+<!-- 每项证据用一条机器可读注释声明，格式如下（这里故意写在说明注释里，避免被当成真实声明照抄）： -->
+<!--   "<!--" harness:evidence id="前端界面检查ID" phase="pre-merge" "-->"  -->
+<!-- 检查 ID 必须与 verify.json 的 extended 检查完全一致，phase 只能是 pre-merge 或 post-merge。 -->
+<!-- 写错或留占位时 approve 会拒绝记录授权；等改完契约再让它通过，就会落到人工重新确认。 -->
 
 ## 授权范围
 
