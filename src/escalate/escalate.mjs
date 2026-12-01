@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendLedger, dataDir } from "../lib/store.mjs";
 import { currentBranch, git, gitOk } from "../lib/git.mjs";
@@ -7,6 +7,22 @@ import { bindingProblem, escalationBinding } from "./binding.mjs";
 
 const REQUIRED = ["situation", "attempted", "blocker", "options", "defaultAction"];
 const ID_RE = /^esc-[0-9a-f]{8}$/;
+
+/** 原子写上报记录：崩溃只留下完整旧记录，不留下半截 JSON。 */
+function writeEscalation(path, record) {
+  const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`);
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // 清理失败不覆盖原始错误。
+    }
+    throw error;
+  }
+}
 
 function dir(root) {
   const target = join(dataDir(root), "escalations");
@@ -70,7 +86,7 @@ export function openEscalation(root, input) {
     resumeHint: input.resumeHint ?? null,
     context: boundContext(root, input.context ?? {}),
   };
-  writeFileSync(file(root, id), `${JSON.stringify(record, null, 2)}\n`);
+  writeEscalation(file(root, id), record);
   appendLedger(root, { event: "escalate.open", id, trigger: record.trigger });
   return record;
 }
@@ -88,7 +104,7 @@ export function answerEscalation(root, id, { choice, note }) {
     throw new Error(`choice 必须是 ${record.options.map((option) => option.id).join("/")} 之一`);
   }
   const updated = { ...record, status: "answered", answeredAt: new Date().toISOString(), answer: { choice, note: note ?? "" } };
-  writeFileSync(file(root, id), `${JSON.stringify(updated, null, 2)}\n`);
+  writeEscalation(file(root, id), updated);
   appendLedger(root, { event: "escalate.answer", id, choice });
   return updated;
 }
@@ -101,7 +117,7 @@ export function resolveEscalation(root, id, { reason, evidence } = {}) {
   if (typeof evidence !== "string" || !evidence.trim()) throw new Error("技术消除必须提供非空 evidence（证据引用）");
   const resolution = { reason: reason.trim(), evidence: evidence.trim() };
   const updated = { ...record, status: "resolved", resolvedAt: new Date().toISOString(), resolution };
-  writeFileSync(file(root, id), `${JSON.stringify(updated, null, 2)}\n`);
+  writeEscalation(file(root, id), updated);
   appendLedger(root, { event: "escalate.resolve", id, ...resolution });
   return updated;
 }

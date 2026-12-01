@@ -1096,12 +1096,18 @@ describe("证据密钥", () => {
     const previous = process.env.HARNESS_KEY_DIR;
     process.env.HARNESS_KEY_DIR = repo.keyDir;
     try {
-      for (const kind of ["attestation", "submit"]) {
+      // attestation 与 submit 已经进入 RECORD_KINDS，能给出具体重跑命令；这里用仍不认识的两类记录验证兜底文案。
+      for (const kind of ["experiment-note", "adhoc-marker"]) {
         const result = checkRecord({ kind, key: "broken", signature: "0".repeat(64) }, kind, "broken");
         assert.equal(result.ok, false);
         assert.equal(result.code, "signature");
         assert.match(result.reason, new RegExp(`重新生成 ${kind} 记录`));
         assert.doesNotMatch(result.reason, /重新运行 重新生成/);
+      }
+      for (const kind of ["attestation", "submit"]) {
+        const result = checkRecord({ kind, key: "broken", signature: "0".repeat(64) }, kind, "broken");
+        assert.equal(result.code, "signature");
+        assert.match(result.reason, /重新运行 harness (attest|submit)/);
       }
     } finally {
       if (previous === undefined) delete process.env.HARNESS_KEY_DIR;

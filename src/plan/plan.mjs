@@ -101,6 +101,25 @@ function recordKey(branch) {
 }
 
 /**
+ * 归一化后是否与另一条分支同名：feat/login 与 feat-login 会落到同一个记录键与同一份验收清单。
+ * 不对键做改名，否则所有含 / 的分支（默认命名规则下是全部任务）都要迁移；改为写入前识别并拒绝，
+ * 避免后授权的分支静默覆盖前一条记录。
+ */
+function collidesWith(record, branch) {
+  return Boolean(record) && record.branch !== branch;
+}
+
+/**
+ * 读本分支的授权记录。同键记录属于另一条分支时返回冲突，而不是当成“没有授权”：
+ * 后者会让后续写入直接覆盖那条分支的记录。
+ */
+function readApproval(root, branch) {
+  const key = recordKey(branch);
+  const found = readRecord(root, PLAN_KIND, key);
+  return { found, key, other: found.ok && found.record.branch !== branch ? found.record.branch : null };
+}
+
+/**
  * 方案是否已有实施授权：用户在对话里表达开始实施的意思后，由 Agent 照录原话记录。
  * 新任务绑定唯一 contract.md，实施细节可继续修订；旧记录没有契约时保持整份验收清单绑定。
  * 授权材料在授权后变化时返回 stale：实施可以继续，交付前须由人针对新内容确认；checks 给出时，
@@ -108,7 +127,7 @@ function recordKey(branch) {
  * 多阶段记录还要通过阶段校验，at 缺省用分支名。
  */
 export function approvalState({ root, branch, acceptanceText, at, contractText = undefined, checks = undefined }) {
-  const found = readRecord(root, PLAN_KIND, recordKey(branch));
+  const found = readApproval(root, branch).found;
   if (!found.ok) return { approved: false, reason: found.code === "missing" ? "还没有记录用户的实施授权" : found.reason };
   if (found.record.branch !== branch) return { approved: false, reason: `授权记录属于分支 ${found.record.branch}` };
   if (found.record.contractHash) {
@@ -176,7 +195,7 @@ function restoreContract({ root, record }) {
 
 /** 分支的授权记录（只认能通过校验、属于这个分支的），没有时返回 null。 */
 export function approvalRecord(root, branch) {
-  const found = readRecord(root, PLAN_KIND, recordKey(branch));
+  const found = readApproval(root, branch).found;
   return found.ok && found.record.branch === branch ? found.record : null;
 }
 
@@ -488,6 +507,16 @@ export function approvePlan({ cwd, branch, note = "", stages = null, fromStages 
   if (requiresHumanConfirmation && confirmContract !== confirmationHash) {
     throw new Error(`核心授权材料已经变化，需要人查看差异并针对新内容重新确认。${humanExecutes(confirmationCommand)}`);
   }
+  // 乐观并发：两个会话同时对同一分支授权时，后写的那个要基于自己读到的旧记录，否则会静默覆盖前一条。
+  // 首次授权时旧记录不存在，expect 为 null；中途被别人写过同样会被发现。
+  const previous = readApproval(summary.root, branch);
+  if (collidesWith(previous.found.record, branch)) {
+    throw new Error(
+      `授权记录的键 ${previous.key} 已被分支 ${previous.other} 占用：${branch} 与它在归一化后同名（非字母数字字符都会被换成 -）。` +
+        `后记录会覆盖 ${previous.other} 的授权，先给其中一个分支改名再授权`,
+    );
+  }
+  const expect = previous.found.ok ? previous.found.record.signature : null;
   if (prepared) {
     // 先确认新契约，再写方案级授权；失败时旧授权保持不变。
     writeGrant(summary.root, { ...prepared.grant, note: quote, by, approvedAt, carrier: { branch, stage: prepared.stage } });
@@ -511,7 +540,7 @@ export function approvePlan({ cwd, branch, note = "", stages = null, fromStages 
     note: quote,
     approvedAt,
     ...(link ? { stages: link } : {}),
-  });
+  }, { expect });
   appendLedger(summary.root, {
     event: "plan.approve",
     branch,
@@ -591,6 +620,10 @@ function deriveStage({ cwd, branch, note, file, stage }) {
   const landing = stageLanding({ root, file, stages: grant.stages, mainCommit });
   const pending = landing.slice(0, index).find((item) => !item.landed);
   if (pending) throw new Error(`前序阶段 ${pending.id} 还没有合入主分支，先交付它再开始阶段 ${stage}`);
+  const previous = readApproval(root, branch);
+  if (collidesWith(previous.found.record, branch)) {
+    throw new Error(`授权记录的键 ${previous.key} 已被分支 ${previous.other} 占用，先给其中一个分支改名再记录阶段授权`);
+  }
   const record = writeRecord(root, PLAN_KIND, recordKey(branch), {
     branch,
     branchCommit: summary.branchCommit,
@@ -608,7 +641,7 @@ function deriveStage({ cwd, branch, note, file, stage }) {
     note: grant.note,
     approvedAt: new Date().toISOString(),
     stages: { file, stage, role: "derived" },
-  });
+  }, { expect: previous.found.ok ? previous.found.record.signature : null });
   appendLedger(root, {
     event: "plan.approve",
     branch,

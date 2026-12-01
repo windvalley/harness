@@ -34,10 +34,10 @@ import { addPitfall, FLAG_HITS, formatPitfalls, listPitfalls, MAX_HITS } from ".
 import { runGolden } from "./golden/golden.mjs";
 import { computeMetrics, formatMetrics } from "./golden/metrics.mjs";
 import { initProject, upgradeProject } from "./install/init.mjs";
-import { recoverProjectInstall } from "./install/install-transaction.mjs";
+import { planProjectInstallRecovery, recoverProjectInstall } from "./install/install-transaction.mjs";
 import { unconfiguredOptions } from "./install/optional.mjs";
 import { uninstall } from "./install/uninstall.mjs";
-import { branchStatus, formatObligations, formatStatus, openPostMergeObligations } from "./status.mjs";
+import { branchStatus, formatObligations, formatStaleObligations, formatStatus, openPostMergeObligations } from "./status.mjs";
 import { branchHandoff, formatHandoff, redactHandoff } from "./handoff.mjs";
 import { stopCheck } from "./stop/stop.mjs";
 import { installAll, installLocal, installVersion, listVersions, pruneVersions, publishVersion, versionDir } from "./install/install.mjs";
@@ -97,7 +97,8 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
   init     [--dry-run] [--take-over] [--force]       接入或升级当前项目：先调查现状，--dry-run 只预览
   install  [--take-over] [--local] [--dry-run]      重新生成入口与钩子；--local 只刷新本机部分；--dry-run 只预览
   install  --version <v> [--dry-run]                只装指定版本，不改项目文件或刷新钩子
-  install  --recover [--adopt|--abandon]           回滚一次中断的项目安装；--adopt 尽力回滚，--abandon 只归档不动项目
+  install  --recover [--adopt|--abandon|--dry-run] 回滚一次中断的项目安装；--adopt 尽力回滚，--abandon 只归档不动项目，
+                                                    --dry-run 只预演会回滚与会保留的项，不写任何东西
   upgrade  [--dry-run] [--force]                     升级项目到当前版本；--dry-run 只预览，--force 明确覆盖冲突的托管规则与模板
   uninstall [--purge] [--dry-run]                    解除接入；--purge 连 .harness/ 一起删
   reviewer <list|set|remove|prefer|test>              本机评审者：列出、新增或修改、删除、是否优先不同模型、实测一个；见 harness reviewer
@@ -475,8 +476,9 @@ function printRewrittenLandings(cwd) {
 /** 合入后列出到期而未登记的合并后验收；没有义务或读不出配置时什么都不输出。 */
 function printPostMergeTodo(cwd) {
   try {
-    const { open } = openPostMergeObligations({ cwd });
+    const { open, stale } = openPostMergeObligations({ cwd });
     if (open.length > 0) process.stderr.write(`\n合并后验收待完成:\n${formatObligations(open).map((line) => `  ${line}`).join("\n")}\n`);
+    if (stale.length > 0) process.stderr.write(`\n合并后验收建议复核（不阻塞）:\n${formatStaleObligations(stale).map((line) => `  ${line}`).join("\n")}\n`);
   } catch {
     // 只是提示，读不到不影响合并或同步的结果。
   }
@@ -1257,13 +1259,29 @@ function cmdInstall(argv) {
   const dryRun = values["dry-run"];
   const takeOver = values["take-over"];
   if (values.recover) {
-    if (values.local || values.version !== undefined || takeOver || dryRun) {
-      process.stderr.write("install --recover 只能与 --adopt 或 --abandon 一起使用\n");
+    if (values.local || values.version !== undefined || takeOver || (dryRun && (values.adopt || values.abandon))) {
+      process.stderr.write("install --recover 只能与 --adopt、--abandon 或 --dry-run 一起使用\n");
       return 2;
     }
     if (values.adopt && values.abandon) {
       process.stderr.write("--adopt 与 --abandon 不能同时使用：前者尽力回滚，后者完全不改项目文件\n");
       return 2;
+    }
+    if (dryRun) {
+      // 只读预演：不写项目、不删记录、不取锁，人先看清会回滚与会保留哪些项再决定用哪种模式。
+      const plan = planProjectInstallRecovery({ cwd, adopt: values.adopt });
+      if (!plan.pending) {
+        print("没有待恢复的项目安装。");
+        return 0;
+      }
+      print(`待恢复：${plan.command}（${plan.phase}阶段，Worktree ${plan.root}，检出 ${[plan.branch.replace(/^refs\/heads\//, ""), plan.head || "未提交"].filter(Boolean).join(" @ ")}）`);
+      if (plan.status === "active") print("注意: 另一个安装正在进行，预演不取锁，实际恢复要等它结束");
+      if (plan.checkoutProblem) print(`注意: ${plan.checkoutProblem}`);
+      print(`  可回滚 ${plan.restorable} 项，已是安装前状态 ${plan.steps.filter((step) => step.action === "already").length} 项，保留现状 ${plan.kept} 项，严格模式会被挡住 ${plan.blocked} 项，私有备份 ${plan.backups} 份`);
+      for (const step of plan.steps) print(`  ${step.action}  ${step.file}: ${step.reason}`);
+      if (plan.blocked > 0) print(`  严格恢复会因上述 ${plan.blocked} 项失败；可以先用 --adopt 尽力回滚，或确认不再需要恢复时用 --abandon 只归档。`);
+      print("以上为预演，没有改动项目文件、恢复记录或私有备份。");
+      return 0;
     }
     const outcome = recoverProjectInstall({ cwd, adopt: values.adopt, abandon: values.abandon });
     if (!outcome.recovered && !outcome.abandoned) {
@@ -1403,10 +1421,15 @@ export async function main(argv) {
           return 2;
         }
         if (values["post-merge"]) {
-          const { mainRef, open } = openPostMergeObligations({ cwd: process.cwd() });
+          const { mainRef, open, stale } = openPostMergeObligations({ cwd: process.cwd() });
           const shown = values.branch ? open.filter((item) => item.branch === values.branch) : open;
-          if (values.json) print(JSON.stringify({ mainRef, open: shown }, null, 2));
-          else for (const line of formatObligations(shown)) print(line);
+          const shownStale = values.branch ? stale.filter((item) => item.branch === values.branch) : stale;
+          if (values.json) print(JSON.stringify({ mainRef, open: shown, stale: shownStale }, null, 2));
+          else {
+            for (const line of formatObligations(shown)) print(line);
+            // 已验收但主分支之后又改到覆盖文件：只提示，退出码仍按待完成项决定。
+            for (const line of formatStaleObligations(shownStale)) print(line);
+          }
           return shown.length > 0 ? 1 : 0;
         }
         const branch = values.branch ?? currentBranchForStatus();

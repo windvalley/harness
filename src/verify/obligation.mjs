@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { gitOk, refExists, resolveCommit } from "../lib/git.mjs";
 import { landedIn } from "../lib/landed.mjs";
 import { appendLedger, checkRecord, existingDataDir, readRecord, sha256, writeRecord } from "../lib/store.mjs";
+import { checkScopeDigest } from "./checks.mjs";
 
 export const OBLIGATION_KIND = "obligation";
 // 证据类别名在这里写死而不从 verify.mjs 导入：verify.mjs 经由 attestation.mjs 依赖本文件，反向导入会成环。
@@ -143,7 +144,7 @@ export function collectObligations({ root, mainCommit, branch = null, legacyClos
  * 一次合并后登记成功：同一检查、分支顶端已包含在被测提交 at 里的全部义务一并关闭。
  * 先把这条分支只有证据、没有记录的旧义务补成记录，再统一关闭。
  */
-export function closeObligations({ root, branch, branchTip, checkId, at, reportSha256 }) {
+export function closeObligations({ root, branch, branchTip, checkId, at, reportSha256, scope = null }) {
   const evidence = readRecord(root, EVIDENCE_KIND, branchTip);
   if (evidence.ok) {
     writeObligations({ root, branch, tip: branchTip, items: (evidence.record.postMerge ?? []).filter((item) => item.id === checkId) });
@@ -158,11 +159,40 @@ export function closeObligations({ root, branch, branchTip, checkId, at, reportS
       branchTip: raw.branchTip,
       checkId,
       check: raw.check ?? {},
-      closedBy: { at, branch, report: reportSha256, closedAt: new Date().toISOString() },
+      // 记下关闭时被测提交上这项检查覆盖文件的内容摘要：主分支之后改到同一批文件时，
+      // 凭它可以判断“这次验收是否还代表当前代码”，不用重跑整轮验证。
+      closedBy: { at, branch, report: reportSha256, scope: scope ?? null, closedAt: new Date().toISOString() },
       createdAt: raw.createdAt ?? new Date().toISOString(),
     });
     closed.push(raw.branch);
   }
   if (closed.length > 0) appendLedger(root, { event: "obligation.close", checkId, at, branches: closed });
   return closed;
+}
+
+/**
+ * 已关闭义务的重新核对提示。只判断、不重开、不拦截：
+ * 关闭时记下的覆盖摘要与当前主分支不一致，说明这项验收依据的文件后来又被改过，值得人看一眼。
+ * 没有记下摘要的旧记录（升级前关闭的）直接跳过，不按“不确定”制造噪音。
+ */
+export function staleClosedObligations({ root, mainCommit }) {
+  const closedItems = allRaw(root).filter(({ raw, verified }) => verified.ok && raw.closedBy?.scope && Array.isArray(raw.check?.when) && raw.check.when.length > 0);
+  if (closedItems.length === 0) return [];
+  const current = new Map();
+  const scopeAt = (when) => {
+    const key = when.join("\n");
+    if (!current.has(key)) current.set(key, checkScopeDigest(root, mainCommit, { when }));
+    return current.get(key);
+  };
+  const stale = [];
+  for (const { raw } of closedItems) {
+    if (scopeAt(raw.check.when) === raw.closedBy.scope) continue;
+    stale.push({
+      checkId: raw.checkId,
+      branch: raw.branch,
+      closedAt: raw.closedBy.at,
+      howToVerify: raw.check?.howToVerify ?? "",
+    });
+  }
+  return stale;
 }

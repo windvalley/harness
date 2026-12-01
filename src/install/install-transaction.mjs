@@ -560,6 +560,65 @@ export function applyProjectChanges(context, location, command, entries, validat
   }
 }
 
+/**
+ * 只读预演一次中断恢复：逐项判断“回滚到安装前”“保持本次写入后”还是“已被改动、会保留”，
+ * 不改项目文件、不删记录、不取锁。--recover 默认严格模式要求每一项都回到安装前，
+ * 预演把会被挡住的那几项提前列出来，人不用在 adopt 与 abandon 之间盲选。
+ */
+export function planProjectInstallRecovery({ cwd, adopt = false }) {
+  const root = repoRoot(cwd);
+  const location = installLocation(commonDir(root));
+  const state = journal(location);
+  if (!state) return { pending: false };
+  const context = { root, common: location.common };
+  const checkoutProblem = (() => {
+    try {
+      checkCheckout(context.root, state);
+      return null;
+    } catch (error) {
+      return error.message;
+    }
+  })();
+  const pending = pendingInstallState(location);
+  const steps = [];
+  for (let i = state.started - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (!entry) continue;
+    let current;
+    try {
+      if (entry.kind === "path" && !inside(context.root, entry.file) &&
+          state.hooksDir !== resolve(hooksPlacement(context.root).dir)) throw new Error("外部 Git 钩子目录已变化，保留现状");
+      current = fingerprint(inspectEntry(context, entry));
+    } catch (error) {
+      steps.push({ file: entry.file, action: "keep", reason: error.message });
+      continue;
+    }
+    if (isDeepStrictEqual(current, entry.before)) steps.push({ file: entry.file, action: "already", reason: "已经是安装前的状态" });
+    else if (isDeepStrictEqual(current, entry.after)) steps.push({ file: entry.file, action: "restore", reason: "将回滚到安装前" });
+    else steps.push({ file: entry.file, action: adopt ? "keep-adopt" : "blocked", reason: adopt ? "已被改动，保留现状并计入未恢复" : "已被改动，严格恢复会失败并保留现状" });
+  }
+  const backups = statIfPresent(location.dir)?.isDirectory()
+    ? readdirSync(location.dir).filter((name) => /^originals-[0-9a-f]{24}$/.test(name)).length
+    : 0;
+  return {
+    pending: true,
+    status: pending?.status ?? "stale",
+    detail: pending?.detail ?? null,
+    command: state.command,
+    phase: state.phase,
+    root: state.root,
+    branch: state.branch,
+    head: state.head,
+    record: location.file,
+    checkoutProblem,
+    backups,
+    steps,
+    blocked: steps.filter((step) => step.action === "blocked").length,
+    restorable: steps.filter((step) => step.action === "restore").length,
+    kept: steps.filter((step) => step.action === "keep" || step.action === "keep-adopt").length,
+  };
+}
+
 export function recoverProjectInstall({ cwd, adopt = false, abandon = false }) {
   const root = repoRoot(cwd);
   const location = installLocation(commonDir(root));

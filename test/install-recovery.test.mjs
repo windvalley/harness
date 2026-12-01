@@ -163,10 +163,10 @@ test("指定版本预览不写入，恢复不与其他安装参数同时使用",
   const preview = repo.rawCli("install", "--version", version, "--dry-run");
   assert.equal(preview.status, 0, preview.stdout + preview.stderr);
   assert.match(preview.stdout, /版本安装预览: 安装/);
-  for (const flags of [["--version", version], ["--local"], ["--take-over"], ["--dry-run"]]) {
+  for (const flags of [["--version", version], ["--local"], ["--take-over"], ["--dry-run", "--adopt"], ["--dry-run", "--abandon"]]) {
     const result = repo.rawCli("install", "--recover", ...flags);
     assert.equal(result.status, 2, result.stdout + result.stderr);
-    assert.match(result.stderr, /--recover 只能与 --adopt 或 --abandon 一起使用/);
+    assert.match(result.stderr, /--recover 只能与 --adopt、--abandon 或 --dry-run 一起使用/);
   }
   assert.equal(existsSync(repo.env.HARNESS_STORE), false);
   assert.equal(existsSync(join(repo.root, ".git/harness-install")), false);
@@ -662,4 +662,37 @@ test("原 Worktree 已删除时，--adopt 的未恢复项说明是工作区不�
   assert.equal(adopted.status, 0, adopted.stdout + adopted.stderr);
   assert.match(adopted.stdout, /原 Worktree 已不存在/, "工作区被删与文件被改要分开说明");
   assert.doesNotMatch(adopted.stdout, /中断后又被改动/);
+});
+
+test("install --recover --dry-run 只预演：列出会回滚与会保留的项，不写项目、不改记录", () => {
+  const repo = setup();
+  const before = snapshot(repo);
+  const hook = join(repo.root, ".claude/settings.json");
+  const killed = runFault(repo, `if (to.endsWith("/.claude/settings.json")) { rename(from, to); process.kill(process.pid, "SIGKILL"); }`, "init");
+  assert.notEqual(killed.status, 0, killed.stdout + killed.stderr);
+  write(repo.root, ".claude/settings.json", '{"later": true}\n');
+  const stateDir = join(repo.root, ".git/harness-install");
+  const recordsBefore = readdirSync(stateDir).sort();
+
+  const preview = repo.rawCli("install", "--recover", "--dry-run");
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  assert.match(preview.stdout, /待恢复：init/);
+  assert.match(preview.stdout, /\brestore\s+\S+\.git\/hooks\/pre-commit/, "逐项列出会回滚的文件");
+  assert.match(preview.stdout, /\bblocked\s+\S+\.claude\/settings\.json/, "被改过的项在严格模式下要标为会被挡住");
+  assert.match(preview.stdout, /以上为预演/);
+  assert.equal(readFileSync(hook, "utf8"), '{"later": true}\n', "预演不能改项目文件");
+  assert.deepEqual(readdirSync(stateDir).sort(), recordsBefore, "预演不能删改恢复记录");
+  assert.deepEqual(snapshot(repo).config, before.config);
+
+  // 预演之后照常可以真正恢复：--adopt 保留被改过的文件，其余项回滚。
+  const recover = repo.rawCli("install", "--recover", "--adopt");
+  assert.equal(recover.status, 0, recover.stdout + recover.stderr);
+  assert.match(recover.stdout, /未恢复 .*\.claude\/settings\.json/);
+});
+
+test("没有待恢复记录时 install --recover --dry-run 明确说没有，且退出码为 0", () => {
+  const repo = setup();
+  const preview = repo.rawCli("install", "--recover", "--dry-run");
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  assert.match(preview.stdout, /没有待恢复的项目安装/);
 });

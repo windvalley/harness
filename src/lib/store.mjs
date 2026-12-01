@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -207,6 +208,9 @@ const RERUN = {
   "plan-amend": "harness amend --branch <分支> --reason <修订原因>",
   "plan-stages": "harness approve --branch <分支> --yes --note \"<用户原话>\" --stages <阶段文件>",
   obligation: "harness attest --branch <分支> --check <检查ID> --command <实际命令> --report <报告>",
+  // 外部证据与远程提交记录也是签名记录，轮换密钥同样让它们失效；不列进来，key status 会低估影响面。
+  attestation: "harness attest --branch <分支> --check <检查ID> --command <实际命令> --report <报告>",
+  submit: "harness submit --branch <分支>",
 };
 export const RECORD_KINDS = Object.keys(RERUN);
 
@@ -226,12 +230,45 @@ function recordPath(cwd, kind, key) {
   return join(dir, `${key}.json`);
 }
 
-export function writeRecord(cwd, kind, key, payload) {
+/** 现有记录的签名，作为乐观并发的比对值；文件不存在或读不出来时返回 null。 */
+function signatureAt(file) {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8"));
+    return typeof value?.signature === "string" ? value.signature : null;
+  } catch {
+    return null;
+  }
+}
+
+function conflictError(kind, key) {
+  const error = new Error(`${kind} 记录(${key}) 在写入前被另一个会话更新过；核对最新记录后再执行一次`);
+  error.code = "record_conflict";
+  return error;
+}
+
+export function writeRecord(cwd, kind, key, payload, { expect } = {}) {
   const secret = loadKey();
   // keyId 放在最后，调用方的载荷不能覆盖它。
   const body = { schema: 3, kind, key, ...payload, keyId: keyFingerprint(secret) };
   const record = { ...body, signature: signPayload(body, secret) };
-  writeFileSync(recordPath(cwd, kind, key), `${JSON.stringify(record, null, 2)}\n`);
+  // 先写临时文件再 rename：崩溃或被强杀只会留下完整的旧记录，不会留下半截 JSON。
+  const file = recordPath(cwd, kind, key);
+  const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`);
+    // 乐观并发：给了 expect 就要求文件内容仍是调用方读到的那一份，否则说明另一个会话刚写过。
+    if (expect !== undefined && signatureAt(file) !== expect) {
+      throw conflictError(kind, key);
+    }
+    renameSync(temporary, file);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // 清理失败不覆盖原始错误；残留的临时文件不会以 .json 结尾，不会被当作记录读取。
+    }
+    throw error;
+  }
   return record;
 }
 

@@ -7,7 +7,7 @@ import { readRecord } from "./lib/store.mjs";
 import { EVIDENCE_KIND } from "./verify/verify.mjs";
 import { readAttestation } from "./verify/attestation.mjs";
 import { requiredEvidenceProblems } from "./verify/required.mjs";
-import { collectObligations } from "./verify/obligation.mjs";
+import { collectObligations, staleClosedObligations } from "./verify/obligation.mjs";
 import { landedIn } from "./lib/landed.mjs";
 import { REVIEW_KIND, reviewerSummary } from "./review/review.mjs";
 import { CONFIRM_KIND } from "./confirm/confirm.mjs";
@@ -72,6 +72,13 @@ function postMergeStatus({ project, root, branch, mainCommit, result, add }) {
   } else if (requirements.length > 0) {
     add("post-merge", "done", `合并后验收已登记：${completed.join("、")}`);
   }
+  // 已关闭的义务只提示、不阻塞：覆盖文件后来又被改过时，人可能想重跑一次这项验收。
+  const stale = staleClosedObligations({ root, mainCommit }).filter((item) => !branch || item.branch === branch);
+  if (stale.length > 0) {
+    const detail = stale.map((item) => `${item.checkId}（分支 ${item.branch}，${item.closedAt.slice(0, 10)} 登记）`).join("、");
+    add("post-merge:stale", "warn", `以下合并后验收之后主分支又改到它覆盖的文件，可按需重跑：${detail}`);
+  }
+  result.postMerge.stale = stale;
 }
 
 /** 全仓库到期且未关闭的合并后验收义务，供 status --post-merge、merge 与 sync 的提示使用。 */
@@ -81,7 +88,9 @@ export function openPostMergeObligations({ cwd }) {
   const mainRef = mainBranch(project);
   const mainCommit = gitOk(root, ["rev-parse", "--verify", `${mainRef}^{commit}`]);
   const open = collectObligations({ root, mainCommit, legacyClosed: legacyClosedBy({ project, root }) }).filter((item) => item.due && !item.closed);
-  return { mainRef, open };
+  // 已关闭但覆盖文件后来又被改过的验收：只提示，不影响“待完成”的判定与退出码。
+  const stale = staleClosedObligations({ root, mainCommit });
+  return { mainRef, open, stale };
 }
 
 export function formatObligations(open) {
@@ -92,6 +101,11 @@ export function formatObligations(open) {
     if (item.problem) lines.push(`  注意: ${item.problem}`);
   }
   return lines;
+}
+
+/** 已登记、之后又被主分支改到覆盖文件的验收；只作提示，不进待完成列表，也不改变退出码。 */
+export function formatStaleObligations(stale) {
+  return stale.map((item) => `建议复核 ${item.checkId}（分支 ${item.branch}，${item.closedAt.slice(0, 10)} 登记）：${item.howToVerify}`);
 }
 
 /**
@@ -460,6 +474,7 @@ export function formatStatus(status) {
   lines.push("");
   if (status.merged) {
     if (status.postMerge?.pending.length > 0) lines.push(`已合入主分支；合并后验收待完成：${status.postMerge.pending.map((item) => item.id).join("、")}`);
+    else if (status.postMerge?.stale?.length > 0) lines.push(`交付与合并后验收均完成；另有一项验收之后主分支又改到它覆盖的文件，可按需重跑：${status.postMerge.stale.map((item) => item.checkId).join("、")}`);
     else if (status.postMerge?.requirements.length > 0) lines.push("交付与合并后验收均完成");
     else lines.push("已经包含在主分支中，无需再交付");
   } else if (status.delivery?.mode === "remote") {
