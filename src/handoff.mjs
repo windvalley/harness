@@ -98,7 +98,7 @@ function addNextSteps(handoff, lines) {
     return;
   }
   if (steps.get("acceptance")?.state === "fail") lines.push(`补齐并提交验收清单 ${handoff.acceptance.path}。`);
-  if (steps.get("plan")?.state === "fail") {
+  if (steps.get("plan")?.state === "fail" || steps.get("plan")?.state === "warn") {
     const guidance = reapprovalGuidance({ root: handoff.root, branch }) ?? `${agentAfterConsent("明确同意实施该方案", `${command("approve", branch)} --yes --note "<用户原话>"`)}，用户无需执行命令`;
     lines.push(`向用户说明当前方案与变化；${guidance}。`);
   }
@@ -151,6 +151,9 @@ export function formatHandoff(handoff) {
   if (summary?.approval?.approved) {
     const record = summary.approval.record;
     lines.push(`- 有效实施授权：${clean(record.note)}（记录人 ${clean(record.by)}，时间 ${record.approvedAt}）。`);
+    if (summary.approval.mechanical?.length > 0) {
+      lines.push(`- 授权后删除的必需证据声明本来就不可执行（${summary.approval.mechanical.join("、")}），不算契约变化。`);
+    }
     let revisions = [];
     try {
       revisions = formatRevisionSummary(revisionSummary({ root: handoff.root, record, at: summary.branchCommit }));
@@ -164,7 +167,9 @@ export function formatHandoff(handoff) {
   } else {
     const reason = summary?.approval?.reason ?? handoff.summaryProblem ?? "未读取授权状态";
     const optional = summary?.reasons.length === 0 ? "；按当前改动不需要实施授权" : "";
-    lines.push(`- 没有有效实施授权：${clean(reason)}${optional}。`);
+    // 已授权、只是材料改过：实施可以继续，交付前要人确认，交接视图要把这件事写清楚。
+    const label = summary?.approval?.stale ? "授权材料在实施中改过，交付前待确认" : "没有有效实施授权";
+    lines.push(`- ${label}：${clean(reason)}${optional}。`);
   }
   lines.push("", "## 验收清单正文", "");
   lines.push(handoff.acceptance.text === null ? "没有验收清单，需求符合度仍需补齐依据。" : clean(handoff.acceptance.text).trimEnd());

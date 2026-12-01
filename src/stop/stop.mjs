@@ -121,7 +121,8 @@ function awaitingApproval({ root, branch, status, worktree, dirty }) {
   const contractPath = approvalRecord(root, branch)?.contractPath;
   const contractFile = worktree && contractPath ? join(worktree, contractPath) : null;
   const contractText = contractFile ? (existsSync(contractFile) ? readFileSync(contractFile, "utf8") : null) : undefined;
-  return !approvalState({ root, branch, acceptanceText: text, contractText }).approved;
+  const state = approvalState({ root, branch, acceptanceText: text, contractText, checks: project.verify.checks });
+  return !state.approved && !state.stale;
 }
 
 /** 分支已被删除（例如合并后清理了 Worktree）时，只要还有到期而未登记的合并后验收义务，就仍然要接着做。 */
@@ -153,7 +154,8 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
   }
   const worktree = worktrees.get(branch) ?? null;
   const dirty = dirtyPaths(worktree);
-  // 方案交出后停下等用户同意实施，正是规则要求的；已经动了代码却没有授权，同样要等用户。
+  // 方案交出后停下等用户同意实施，正是规则要求的；已经动了代码却从没授权时，同样要等用户。
+  // 材料在授权后改过不算等用户起步：awaitingApproval 已把这种状态排除，实施可以继续。
   if (status.codes.includes("plan_unapproved") || awaitingApproval({ root, branch, status, worktree, dirty })) return null;
   const candidates = escalations.filter((item) => item.context?.branch === branch && item.context?.bindingStatus !== "unbound" && typeof item.context?.head === "string");
   if (candidates.length > 0) {
@@ -182,6 +184,10 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
   }
   const continuation = status.submitted?.current ? status.submitted.continuation : null;
   if (continuation?.human) return { branch, human: `${branch}：${continuation.next}` };
+  // 授权材料改过要人在交付前确认：实施已经完成的部分不受影响，提醒用户处理这项确认。
+  if (status.codes.includes("plan_reconfirm")) {
+    return { branch, human: `${branch}：核心授权契约或验收清单在授权后改过，交付前需要你确认新内容；Agent 先运行 harness approve --branch ${branch} 展示差异，再按预览给出的命令在你的终端确认` };
+  }
   // 剩下的都要人来做（门禁改动确认、主 Worktree 不洁净），交给 Agent 的汇报说明。
   if (status.blockers.length > 0) return null;
   if (status.delivery.mode === "remote") {

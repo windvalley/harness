@@ -9,16 +9,17 @@ function definitionsText({ root, branch, acceptanceText, at }) {
   return acceptanceText ?? "";
 }
 
-export function requiredEvidenceDefinitions({ project, root, branch, acceptanceText, at }) {
-  const text = definitionsText({ root, branch, acceptanceText, at });
-  const requirements = [];
+/**
+ * 校验一段文本里的必需证据声明。approve 首次记录授权前也用它，把不可执行的声明挡在契约提交之前。
+ */
+export function evidenceDefinitionProblems({ checks, text }) {
   const problems = [];
   const seen = new Set();
-  for (const match of text.matchAll(/<!--\s*harness:evidence\s+([^>]+)-->/g)) {
+  for (const match of String(text ?? "").matchAll(/<!--\s*harness:evidence\s+([^>]+)-->/g)) {
     const attrs = Object.fromEntries([...match[1].matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((item) => [item[1], item[2]]));
     const id = attrs.id ?? "";
     const phase = attrs.phase ?? "pre-merge";
-    const check = project.verify.checks.find((item) => item.id === id);
+    const check = checks.find((item) => item.id === id);
     if (!id || !["pre-merge", "post-merge"].includes(phase)) {
       problems.push({ id: id || "unknown", reason: `必需证据声明 ${match[0]} 缺少合法 id 或 phase` });
       continue;
@@ -35,8 +36,23 @@ export function requiredEvidenceDefinitions({ project, root, branch, acceptanceT
     const actualPhase = check.phase ?? "pre-merge";
     if (actualPhase !== phase) {
       problems.push({ id, reason: `必需证据 ${id} 声明为 ${phase}，检查定义实际是 ${actualPhase}` });
-      continue;
     }
+  }
+  return problems;
+}
+
+export function requiredEvidenceDefinitions({ project, root, branch, acceptanceText, at }) {
+  const text = definitionsText({ root, branch, acceptanceText, at });
+  const problems = evidenceDefinitionProblems({ checks: project.verify.checks, text });
+  const requirements = [];
+  for (const match of text.matchAll(/<!--\s*harness:evidence\s+([^>]+)-->/g)) {
+    const attrs = Object.fromEntries([...match[1].matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((item) => [item[1], item[2]]));
+    const id = attrs.id ?? "";
+    const phase = attrs.phase ?? "pre-merge";
+    const check = project.verify.checks.find((item) => item.id === id);
+    if (!id || !check || check.tier !== "extended") continue;
+    if ((check.phase ?? "pre-merge") !== phase) continue;
+    if (requirements.some((item) => item.id === id)) continue;
     requirements.push({ id, phase, check, howToVerify: check.howToVerify });
   }
   return { requirements, problems };

@@ -604,6 +604,11 @@ function cmdApprove(argv) {
       print(`\n以上为只读摘要。还不能记录授权：${MISSING_CONTRACT}。`);
       return 0;
     }
+    if (preflight.evidenceProblems.length > 0) {
+      const lines = preflight.evidenceProblems.map((item) => `  ${item.id}: ${item.reason}`);
+      print(`\n以上为只读摘要。还不能记录授权：核心契约或验收清单里的必需证据声明不可执行——\n${lines.join("\n")}\n按 verify.json 的 extended 检查 ID 改正并提交后再记录授权；提交后再改契约要由人重新确认。`);
+      return 0;
+    }
     if (preflight.requiresHumanConfirmation) {
       print(`\n以上为只读摘要。${humanExecutes(preflight.confirmationCommand)}。`);
       return 0;

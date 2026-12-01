@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { APPROVE, CONFIG, commit, fakeReviewer, git, legacyPlanRecord, makeRepo, patchPlanRecord, sh, write } from "./helpers.mjs";
@@ -84,8 +84,10 @@ describe("先方案后实施", () => {
     commit(linked, "docs(login): 调整主要方案\n\n- 需要新的用户确认", { [contract]: changed });
     const staleStatus = repo.cli("status", "--branch", BRANCH);
     assert.match(staleStatus.stdout, /核心授权契约在授权后改过/);
+    assert.match(staleStatus.stdout, /实施可以继续，合并前需要人确认/);
     assert.match(staleStatus.stdout, /Agent 先运行 harness approve --branch feat\/login 展示授权差异；由人在自己的终端执行预览给出的 --confirm-contract 命令/);
     assert.doesNotMatch(staleStatus.stdout, /用户无需执行命令/);
+    assert.equal(writeHook(repo, linked, "src/app.js").status, 0, "契约变化只拦交付，不冻结实施");
     const preview = repo.cli("approve", "--branch", BRANCH);
     assert.equal(preview.status, 0, preview.stderr);
     assert.ok(preview.stdout.includes(`由人在自己的终端执行：.harness/bin/harness approve --branch feat/login --yes --note "<用户针对本次差异的新确认>" --confirm-contract ${sha(changed)}`));
@@ -93,8 +95,9 @@ describe("先方案后实施", () => {
     assert.match(handoff.stdout, /Agent 先运行 harness approve --branch feat\/login 展示授权差异/);
     const blockedMerge = repo.cli("merge", "--branch", BRANCH);
     assert.notEqual(blockedMerge.status, 0);
+    assert.match(blockedMerge.stderr, /plan_reconfirm/);
     assert.match(blockedMerge.stderr, /Agent 先运行 harness approve --branch feat\/login 展示授权差异/);
-    assert.match(blockedMerge.stderr, /完成上述授权处理后，Agent 可直接继续执行：harness merge --branch feat\/login/);
+    assert.match(blockedMerge.stderr, /确认后，Agent 可直接继续执行：harness merge --branch feat\/login/);
     assert.doesNotMatch(blockedMerge.stderr, /用户无需执行命令/);
     const unconfirmed = repo.cli("approve", "--branch", BRANCH, "--yes", "--note", "确认新方案");
     assert.notEqual(unconfirmed.status, 0);
@@ -107,19 +110,26 @@ describe("先方案后实施", () => {
     assert.match(repo.cli("status", "--branch", BRANCH).stdout, /已有实施授权/);
   });
 
-  test("工作区契约修改或删除后，实时写入门禁立即使授权失效", () => {
+  test("已授权后改动工作区契约，实施照常放行；没有授权时仍然拦下代码写入", () => {
     const repo = setup();
     const linked = linkedTask(repo);
     const contract = "docs/changes/login/contract.md";
     const original = "# 核心契约\n\n- 保持权限边界\n";
     commit(linked, "docs(login): 核心契约\n\n- 明确权限边界", { [PLAN]: "# 实施方案\n", [contract]: original, [ACCEPTANCE]: "- 保持原行为\n" });
     assert.equal(repo.cli("approve", "--branch", BRANCH, "--yes", "--note", QUOTE).status, 0);
+    // 契约变化只影响交付前的人工确认，实施阶段不再冻结；权威判定在 status 与 merge 的 plan_reconfirm。
     write(linked, contract, "# 核心契约\n\n- 改为扩大权限\n");
-    assert.equal(writeHook(repo, linked, "src/app.js").status, 2);
+    assert.equal(writeHook(repo, linked, "src/app.js").status, 0, "已授权后改契约不冻结实施");
     write(linked, contract, original);
     assert.equal(writeHook(repo, linked, "src/app.js").status, 0);
-    rmSync(join(linked, contract));
-    assert.equal(writeHook(repo, linked, "src/app.js").status, 2);
+
+    const fresh = setup();
+    const freshLinked = linkedTask(fresh);
+    write(freshLinked, PLAN, "# 实施方案\n");
+    write(freshLinked, "docs/changes/login/contract.md", original);
+    write(freshLinked, ACCEPTANCE, "- 保持原行为\n");
+    // 方案写的契约材料还没提交、也没有授权记录：属于“等用户同意”，写代码仍被拦。
+    assert.equal(writeHook(fresh, freshLinked, "src/app.js").status, 2);
   });
 
   test("授权差异列出必需证据 ID 与阶段变化，不误报为纯排版", () => {
@@ -191,7 +201,7 @@ describe("先方案后实施", () => {
     write(linked, ACCEPTANCE, "- 登录成功后进入首页\n- 新加一条\n");
     assert.equal(writeHook(repo, linked, "src/app.js").status, 0, "契约没变，验收细化不再要求重新授权");
     write(linked, CONTRACT, "## 目标与主要方案\n\n- 改成列表展示入口\n");
-    assert.equal(writeHook(repo, linked, "src/app.js").status, 2, "契约变了，写实现要先由人确认");
+    assert.equal(writeHook(repo, linked, "src/app.js").status, 0, "契约变了也不冻结实施，交付前才要人确认");
   });
 
   test("用户同意后由 Agent 记录授权，不需要用户执行命令，但必须照录原话", () => {
@@ -416,6 +426,54 @@ describe("先方案后实施", () => {
     const summary = repo.cli("approve", "--branch", BRANCH);
     assert.equal(summary.status, 0, summary.stderr);
     assert.match(summary.stdout, /login-smoke: 本次改动没有命中/, "交付时才发现会白干一轮，登记授权时就要看到");
+  });
+
+  test("首次记录授权前就拒绝不可执行的必需证据声明，契约提交后不必再改", () => {
+    const repo = setup();
+    const contract = "docs/changes/login/contract.md";
+    const sample = "## 目标与主要方案\n\n- 登录成功后进入首页\n\n## 必需证据\n\n<!-- harness:evidence id=\"browser-ui\" phase=\"pre-merge\" -->\n";
+    repo.branch(BRANCH, { [PLAN]: "# 实施方案\n", [contract]: sample, [ACCEPTANCE]: "- 登录成功后进入首页\n" });
+    const preview = repo.cli("approve", "--branch", BRANCH);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /必需证据声明不可执行/);
+    assert.match(preview.stdout, /browser-ui: 必需证据 browser-ui 不是 verify\.json 里的 extended 检查/);
+
+    const refused = repo.cli("approve", "--branch", BRANCH, "--yes", "--note", QUOTE);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /必需证据声明不可执行/);
+    assert.equal(existsSync(join(repo.env.HARNESS_DATA_DIR, "plan", "feat-login.json")), false, "拒绝时不写授权记录");
+
+    const fixed = "## 目标与主要方案\n\n- 登录成功后进入首页\n\n## 必需证据\n\n<!-- harness:evidence id=\"manual-check\" phase=\"pre-merge\" -->\n";
+    git(repo.root, "checkout", "-q", BRANCH);
+    commit(repo.root, "docs(login): 改正证据声明\n\n- 用真实检查替代示例", { [contract]: fixed });
+    git(repo.root, "checkout", "-q", "main");
+    assert.equal(repo.cli("approve", "--branch", BRANCH, "--yes", "--note", QUOTE).status, 0, "改成真实 extended 检查后可以记录");
+  });
+
+  test("已授权后只删除本来不可执行的必需证据声明不算契约变化，改真声明仍要人确认", () => {
+    const repo = setup();
+    const contract = "docs/changes/login/contract.md";
+    const authorized = "## 目标与主要方案\n\n- 登录成功后进入首页\n\n## 必需证据\n\n<!-- harness:evidence id=\"manual-check\" phase=\"pre-merge\" -->\n<!-- harness:evidence id=\"browser-ui\" phase=\"pre-merge\" -->\n";
+    const cleaned = "## 目标与主要方案\n\n- 登录成功后进入首页\n\n## 必需证据\n\n<!-- harness:evidence id=\"manual-check\" phase=\"pre-merge\" -->\n";
+    // 历史提交里先有一条不可执行声明，随后删掉；当前契约是删除后的版本，可以正常授权。
+    repo.branch(BRANCH, { [PLAN]: "# 实施方案\n", [contract]: authorized, [ACCEPTANCE]: "- 登录成功后进入首页\n" });
+    git(repo.root, "checkout", "-q", BRANCH);
+    commit(repo.root, "docs(login): 删掉不可执行的声明\n\n- 与 verify.json 对齐", { [contract]: cleaned });
+    git(repo.root, "checkout", "-q", "main");
+    assert.equal(repo.cli("approve", "--branch", BRANCH, "--yes", "--note", QUOTE).status, 0);
+    // 把授权记录改成“授权时契约还含那条不可执行声明”，模拟旧版本没有预检时留下的记录。
+    const authorizedCommit = git(repo.root, "rev-parse", `${BRANCH}~1`);
+    assert.equal(patchPlanRecord(repo, BRANCH, { branchCommit: authorizedCommit, contractHash: sha(authorized) }).status, 0);
+
+    const text = repo.cli("status", "--branch", BRANCH).stdout;
+    assert.match(text, /\[ok\] plan: 已有实施授权/, "机械修订不使授权失效");
+    assert.match(text, /plan:mechanical: 授权后删除的必需证据声明本来就不可执行（browser-ui\(pre-merge\)）/);
+
+    git(repo.root, "checkout", "-q", BRANCH);
+    const tightened = cleaned.replace("## 目标与主要方案\n\n- 登录成功后进入首页\n", "## 目标与主要方案\n\n- 登录成功后进入首页\n- 失败时留在原页面\n");
+    commit(repo.root, "docs(login): 调整目标\n\n- 补充失败行为", { [contract]: tightened });
+    git(repo.root, "checkout", "-q", "main");
+    assert.match(repo.cli("status", "--branch", BRANCH).stdout, /\[!!\] plan: 核心授权契约在授权后改过/, "正文变化仍要人确认");
   });
 
   test("账本记下授权的原话与清单指纹，记录被覆盖后仍可核对", () => {

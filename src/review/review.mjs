@@ -705,8 +705,10 @@ export function readAcceptance({ project, root, branch, mainRef }) {
   const fromMain = showBlob(root, mainRef, rel);
   const fullText = fromBranch ?? fromMain;
   if (fullText === null) return null;
-  const state = fromBranch !== null ? approvalState({ root, branch, acceptanceText: fromBranch }) : null;
-  const source = fromBranch !== null ? (state.approved ? "approved" : fromBranch === fromMain ? "main" : "branch") : "main";
+  const state = fromBranch !== null ? approvalState({ root, branch, acceptanceText: fromBranch, checks: project.verify.checks }) : null;
+  // 材料在授权后改过但人还没确认：评审照常进行，来源标为待确认（与未经确认的清单同等对待），由交付前的人工确认补上这一步。
+  // 清单与主分支一致时仍按主分支已确认处理，不因为任务分支的授权状态改变主分支清单的效力。
+  const source = fromBranch !== null ? (state.approved ? "approved" : fromBranch === fromMain ? "main" : state.stale ? "stale" : "branch") : "main";
   const revision = state?.approved ? approvedRevision({ root, branch, record: state.record }) : null;
   return { path: rel, source: revision?.revised ? "revised" : source, ...splitAcceptance(fullText), ...(revision ? { contract: revision.contract, revisions: revision.lines } : {}) };
 }
@@ -737,6 +739,7 @@ const ACCEPTANCE_SOURCES = {
   main: "主分支已确认的清单",
   approved: "任务分支的清单，用户已同意按它实施",
   revised: "任务分支的清单，用户同意实施后由实现方在核心契约范围内修订过，修订条目见下方",
+  stale: "任务分支的清单，授权材料在实施中改过、交付前还需要用户确认；按当前内容核对需求符合度",
   branch: "任务分支自带的清单，尚未经人工确认",
 };
 

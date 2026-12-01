@@ -131,14 +131,60 @@ export function describeAcceptanceChange(before, after) {
   return parts.join("；");
 }
 
+const EVIDENCE_DECLARATION = /<!--\s*harness:evidence\s+([^>]+)-->/g;
+
+/** 按出现顺序列出机器可读的必需证据声明，重复的 ID 各自保留，便于判断哪一条本来就不可执行。 */
+export function evidenceDeclarationList(text) {
+  const list = [];
+  for (const match of String(text ?? "").matchAll(EVIDENCE_DECLARATION)) {
+    const attrs = Object.fromEntries([...match[1].matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((item) => [item[1], item[2]]));
+    list.push({ id: attrs.id ?? "", phase: attrs.phase ?? "pre-merge" });
+  }
+  return list;
+}
 
 export function evidenceDeclarations(text) {
   const declarations = new Map();
-  for (const match of String(text ?? "").matchAll(/<!--\s*harness:evidence\s+([^>]+)-->/g)) {
-    const attrs = Object.fromEntries([...match[1].matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((item) => [item[1], item[2]]));
-    if (attrs.id) declarations.set(attrs.id, attrs.phase ?? "pre-merge");
-  }
+  for (const item of evidenceDeclarationList(text)) if (item.id) declarations.set(item.id, item.phase);
   return declarations;
+}
+
+/** 声明是否真的绑定了一项证据：ID 存在、是 extended 且阶段一致，同一份文本里不重复。 */
+function declarationBindsEvidence(item, checks, counts) {
+  if (!item.id || !["pre-merge", "post-merge"].includes(item.phase)) return false;
+  if ((counts.get(item.id) ?? 0) > 1) return false;
+  const check = checks.find((entry) => entry?.id === item.id);
+  if (!check || check.tier !== "extended") return false;
+  return (check.phase ?? "pre-merge") === item.phase;
+}
+
+/**
+ * 核心契约只改动了机器可读的必需证据声明，且删掉或改写的声明在授权版本里本来就不可执行时，
+ * 返回这次修订，不算契约变化：它没有删除或放宽任何真正生效的证据要求。
+ * 声明以外的正文有任何差异、或删掉的是可执行声明时返回 null，仍按契约变化处理。
+ * 拿不到 verify 检查定义时保守返回 null，不猜。
+ */
+export function evidenceOnlyContractChange(beforeText, afterText, checks) {
+  if (typeof beforeText !== "string" || typeof afterText !== "string") return null;
+  if (!Array.isArray(checks)) return null;
+  const strip = (text) => text.replace(EVIDENCE_DECLARATION, "").split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+  if (strip(beforeText) !== strip(afterText)) return null;
+  const before = evidenceDeclarationList(beforeText);
+  const after = evidenceDeclarationList(afterText);
+  const keyOf = (item) => `${item.id}|${item.phase}`;
+  const remaining = new Map();
+  for (const item of after) remaining.set(keyOf(item), (remaining.get(keyOf(item)) ?? 0) + 1);
+  const removed = [];
+  for (const item of before) {
+    const count = remaining.get(keyOf(item)) ?? 0;
+    if (count > 0) remaining.set(keyOf(item), count - 1);
+    else removed.push(item);
+  }
+  if (removed.length === 0) return null;
+  const counts = new Map();
+  for (const item of before) counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
+  if (!removed.every((item) => !declarationBindsEvidence(item, checks, counts))) return null;
+  return { removed };
 }
 
 export function describeEvidenceChange(beforeText, afterText) {

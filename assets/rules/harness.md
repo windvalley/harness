@@ -64,7 +64,7 @@
    修复期间用 `harness verify --check <检查ID>` 在当前任务 Worktree 做定向验证，默认读取未提交的工作区；加 `--committed` 才测当前提交。
    定向结果写入独立的 `verify-targeted` 调试记录，不能替代正式证据，也不会覆盖已有的正式证据。
    `extended` 检查在外部执行成功后，运行 `harness attest --branch <任务分支> --check <检查ID> --command "<实际命令>" --report <报告>` 登记；证据绑定检查定义与覆盖文件，不能用文字自述替代。
-   核心契约或验收清单可用 `<!-- harness:evidence id="browser-ui" phase="pre-merge" -->` 声明必需证据。
+   核心契约或验收清单可用 `<!-- harness:evidence id="<verify.json 中 extended 检查的 ID>" phase="pre-merge" -->` 声明必需证据；ID 不存在的声明无法执行，首次记录授权时 `approve` 直接拒绝，改正后再提交。
    被声明的合并前证据在评审前与实际交付时都必须有效，缺失或过期报 `evidence_incomplete`；未声明的 extended 仍只披露，不自动升级成门禁。
    声明的检查没有命中当前改动时，验证计划直接报 `evidence_scope_mismatch`，先核对覆盖范围，不反复登记一个不会进入计划的报告。
    登记分两条路：写过合并后义务的检查按义务当时的定义登记（先取合入前证据里的 `postMerge[].check`，再退回义务分支顶端的定义），主分支后来删掉该检查或把同名检查挪到合并前时义务仍能关闭；没有义务的按门禁配置登记，已接入项目取主分支、首次接入取接入分支，任务分支自己改的检查不能登记。
@@ -122,7 +122,8 @@ Git 推送报错时，`submit` 回读远端引用确认是否收到任务提交�
 若仍失败，查看 `status` 的下一步，故障恢复后接续提交。
 原因无法判定时先清楚地核对返回和远端状态，同一故障不盲目重试。
 
-需要本人操作时说明对象和做法，常见情况包括 `gate_change_unconfirmed`、`risk_unconfirmed`、`plan_unapproved`、`platform_missing`、Git 或平台确实缺少登录或权限、`version_missing`、`push_rejected`、`request_changed`、`not_fast_forward`。
+需要本人操作时说明对象和做法，常见情况包括 `gate_change_unconfirmed`、`risk_unconfirmed`、`plan_reconfirm`、`platform_missing`、Git 或平台确实缺少登录或权限、`version_missing`、`push_rejected`、`request_changed`、`not_fast_forward`。
+`plan_reconfirm` 只在交付前需要人确认，实施照常继续，不要因为待确认就停下不做。
 本地交付已经合并、普通推送报 `push_failed` 或 `push_skipped` 时，按命令结果核对远端并交给人处理，避免重复合并。
 按 `core.md` 判断哪些部分依赖人的决定，继续其余已授权的工作。
 
@@ -257,8 +258,9 @@ harness review-plan --branch <任务分支> [--all]
   Agent 自行运行 `harness approve --branch <任务分支> --yes --note "<用户原话>"` 记录下来，然后连续实施到完成，不需要用户执行任何命令。`approve --yes` 是记录对话授权，不是只许人执行的 `confirm --yes`。
 - `--note` 必须照录用户表示同意的原话，合并、`status` 与评审都会显示它；用户没有同意时不得记录，也不得改写或编造原话。
 - 首次记录授权时方案目录里必须有 `contract.md`，否则 `approve` 拒绝；授权只绑定这份核心契约。
+  首次记录授权前 `approve` 还会校验契约或验收清单里的必需证据声明：ID 不存在、不是 extended、阶段不符或重复时直接拒绝，按提示改正并提交后再记录，不要等到验证阶段才发现。
   契约不变时，验收清单、行为说明与实施方案都可以按 `core.md` 的分界自主修订，授权保持有效；`status` 显示一行修订计数，`status --handoff`、`merge` 输出与 PR/MR 描述给出以授权时提交为基线的完整修订摘要。
-  契约变化后授权失效，Agent 先运行不带 `--yes` 的 `approve` 展示差异，由人执行 `--confirm-contract`。
+  契约变化后授权标记为待确认：实施照常继续，交付前 Agent 先运行不带 `--yes` 的 `approve` 展示差异，由人执行 `--confirm-contract` 确认最终内容。已授权后删除本来不可执行的必需证据声明不算契约变化，`approve` 与 `status` 会直接说明。
   授权时没有契约的旧记录仍绑定整份验收清单，改清单后按同样方式由人重新确认。
 - 合并时，写了实施方案、改了库表相关文件（`intent.plan.triggers`）、改了依赖清单（`risk.deps`）或代码改动超过 `intent.plan.maxLines` 行的分支，必须有授权记录；没写方案就直接做了大改动的分支会在这里被拒绝。
 
@@ -273,9 +275,10 @@ harness review-plan --branch <任务分支> [--all]
   它不接受 `--note`，原话照搬方案级授权；主分支上的阶段文件与授权时不一致、本分支清单与该阶段授权时的清单不一致、前序阶段还没合入时会被拒绝。
 - 阶段按 `id` 关联分支，建议分支名不符合当前命名规则时改用合规名称，不需要用户重新授权。
 - 首次记录方案级授权时，阶段文件里每个阶段都要有 `contract` 字段指向核心契约，缺了的阶段会被点名拒绝。
-- 授权失效按内容判断，`status`、`merge`、`submit`、评审与收尾检查一致：携带方案级授权的分支改了阶段文件或任何一个阶段的核心契约，或方案在别的分支重新授权后，它的授权失效；阶段清单在契约范围内可以细化。
+- 阶段材料变化按内容判断，`status`、`merge`、`submit`、评审与收尾检查一致：携带方案级授权的分支改了阶段文件或任何一个阶段的核心契约，或方案在别的分支重新授权后，材料标记为交付前待确认；阶段清单在契约范围内可以细化。
+  实施不因待确认而停下；交付前向用户说明改了什么，再由人用 `--confirm-contract` 针对最终内容确认。
   后续阶段分支只看本阶段契约是否与当前方案级授权一致；旧式不带契约的阶段仍按整份阶段清单判断。
-  授权失效时向用户说明改了什么，用户同意后再用 `--stages` 重新记录；收尾检查不会为失效的方案生成下一阶段的欠项，而是提示用户重新授权。
+  材料待确认时收尾检查不会生成下一阶段的欠项，而是在放行提示里交给用户确认。
 
 ## 风险确认
 

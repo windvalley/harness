@@ -109,7 +109,7 @@ Agent 调用工具 ----> [1] 实时拦截：读写文件、执行命令之前按
 | 普通实施授权 | `harness approve --branch <分支>` | `harness approve --branch <分支> --yes --note "<用户原话>"` | 需要人在对话中明确同意实施 | Agent | 用户原话、验收清单；有核心契约时同时绑定契约 | 授权记录签名并绑定内容哈希；普通 `approve --yes` 不被人工规则拦截 |
 | 全部阶段授权 | `harness approve --branch <分支> --stages <阶段文件>` | `harness approve --branch <分支> --yes --note "<用户原话>" --stages <阶段文件> [--stage <阶段>]` | 需要人在对话中明确同意覆盖全部阶段 | Agent | 用户原话、阶段文件和全部阶段清单及契约 | 方案级授权记录签名并绑定全部阶段材料，材料变化后失效 |
 | 后续阶段派生授权 | `harness approve --branch <新分支> --from-stages <阶段文件> --stage <阶段>` | `harness approve --branch <新分支> --yes --from-stages <阶段文件> --stage <阶段>` | 不需要新决定，继承有效方案级授权 | Agent | 已有方案级授权、本阶段清单和契约 | 派生时核对阶段材料与前序阶段；普通 `approve --yes` 不被人工规则拦截 |
-| 核心契约重新确认 | `harness approve --branch <分支>` 查看差异 | `harness approve --branch <分支> --yes --note "<用户针对本次差异的新确认>" --confirm-contract <新hash>` | 需要人针对新内容重新确认 | 人 | 新核心契约或阶段材料的确认 hash、用户新确认 | `contract-reapproval-human-only` 实时拦截 Agent；执行时核对 hash |
+| 核心契约重新确认 | `harness approve --branch <分支>` 查看差异 | `harness approve --branch <分支> --yes --note "<用户针对本次差异的新确认>" --confirm-contract <新hash>` | 需要人针对最终内容重新确认，实施不因它中断 | 人 | 新核心契约或阶段材料的确认 hash、用户新确认 | `contract-reapproval-human-only` 实时拦截 Agent；执行时核对 hash；只在交付前拦住 merge/submit |
 | 清理任务 Worktree | `harness worktree clean` | `harness worktree clean --yes` | 需要人授权安全清理，异常对象由 Agent 保留 | Agent | 安全清理类别及逐项状态检查，不绑定预览对象清单 | 执行前和关联清理命令后逐项复查，异常对象自动保留；没有专门拦截 Agent 的规则 |
 | 清理含本机文件的 Worktree | `harness worktree clean --with-local-files` | `harness worktree clean --yes --with-local-files` | 需要人另行明确同意删除本机文件 | Agent | 本机文件删除授权及逐项状态检查 | 默认跳过含本机文件的对象；获得单独授权后仍逐项复查 |
 | 轮换证据密钥 | `harness key rotate` | `harness key rotate --yes` | 需要人确认全部既有记录将失效 | 人 | 本机密钥轮换及全部既有验证、评审、授权和确认记录 | `key-rotate-human-only` 实时拦截 Agent；轮换后旧记录签名校验失效 |
@@ -502,11 +502,13 @@ Agent 开始任务前先判断分级，规则写在 `.harness/rules/core.md`，�
   `--note` 必须照录你的原话，不写不予记录。写入前会按名字遮盖凭据值（`token=`、`--password` 这类写法），授权措辞原样保留；
   记录、账本与 PR/MR 描述里看到的都是遮盖后的内容，不要把凭据写进原话。
 - 合并时，写了实施方案、改了库表相关文件或代码改动超过阈值的分支，必须有授权记录，否则报 `plan_unapproved`；没写方案就直接做了大改动的分支在这里被拦下。
+  已经有授权记录、只是授权材料在授权后改过的分支报 `plan_reconfirm`：实施可以继续，交付前由人确认新内容。
 - 合并输出、`harness status` 与 `harness approve --branch <分支>` 的摘要都会显示记录下来的原话，你可以随时核对 Agent 是否真的得到了你的同意。
   每次授权另外在账本里留下原话与验收清单指纹，记录被下一次授权覆盖后仍可回溯；展示时同样会再遮一次凭据。
 - 首次记录授权时方案目录里必须有 `contract.md`，缺少时 `approve` 预览提示按模板补写，`approve --yes` 拒绝且不写记录；主分支上其他任务的契约不能借用。
 - 授权只绑定核心契约内容，验收清单、行为说明与实施方案在契约范围内可以持续修订；重要技术取舍可用 `harness amend --branch <分支> --reason "<原因>"` 留下签名修订记录。
-  核心契约变化后，Agent 先展示具体条目差异，再由你在自己的终端用 `--confirm-contract <新hash>` 针对新内容重新确认；旧原话只用于审计，不能冒充对新契约的同意。
+  核心契约变化后实施不冻结：Agent 按新判断继续做，交付前先展示具体条目差异，再由你在自己的终端用 `--confirm-contract <新hash>` 针对最终内容确认一次；旧原话只用于审计，不能冒充对新契约的同意。
+  已授权后删除或改写的必需证据声明如果在授权版本里本来就不可执行（ID 不存在、不是 extended、阶段不符），只算机械修订，不触发人工确认，`status` 会单独说明一行。
   授权时没有 `contract.md` 的旧记录继续绑定整份验收清单，不自动迁移授权语义；清单改动后，`status`、`verify` 与 `merge` 都会指出改了哪几段、各增删几条。
 - 授权后修订摘要以授权记录里的授权时提交为基线机械生成，不依赖 Agent 自述：
   - 验收清单与 `spec.md` 按章节列出删除与新增的条目原文；`plan.md` 只列变化的章节与增删行数，执行进度的更新不会淹没实质修订。
@@ -778,7 +780,8 @@ harness merge  --branch feature/login   # 本地交付：核对证据与评审�
 - 修复期间可运行 `harness verify --check <检查ID>` 做定向验证，默认读取当前任务 Worktree 的未提交内容；加 `--committed` 才读取当前提交。
   定向结果写入独立的 `verify-targeted` 记录，不能替代正式 `evidence`，也不会覆盖已有的正式证据。
   `harness review --exploratory` 同样只写独立的 `review-exploratory` 记录，可用于早期探索，不要求正式证据，也不能用于交付。
-- 核心契约或验收清单可用 `<!-- harness:evidence id="browser-ui" phase="pre-merge" -->` 声明必需证据。
+- 核心契约或验收清单可用 `<!-- harness:evidence id="<verify.json 中 extended 检查的 ID>" phase="pre-merge" -->` 声明必需证据，ID 必须真实存在。
+  首次记录授权时 `approve` 会先校验这些声明，非法、重复或不是 extended 的声明直接拒绝，避免授权后才在验证阶段报错；改完契约再通过，就要人重新确认了。
   评审调用评审者前检查一次，`merge` 与 `submit` 对实际集成结果再核对；缺失、未知 ID、阶段错误或报告过期返回 `evidence_incomplete`，预检阶段不会调用评审者。
   必需检查没有命中当前改动时，计划阶段返回 `evidence_scope_mismatch`，先核对 `when` 的覆盖范围，不自动把报告塞进计划。
   报告按具体检查定义和覆盖文件复核，新增无关配置不会让有效报告失效；只有任务与主分支合并后的实际范围才用于最终判定。
@@ -820,7 +823,8 @@ harness merge  --branch feature/login   # 本地交付：核对证据与评审�
 - 修复只能改实现、测试或提交本身：任务分支放宽不了门禁，删测试、弱化断言、跳过检查也被项目规范禁止。
 - 涉及门禁或风险改动时由人核对合并结果后确认。
 - 其他需要人处理的情况如下。
-  - `plan_unapproved` 表示需要有效的实施授权，例如大改动缺方案授权或已授权的验收清单有变化。
+  - `plan_unapproved` 表示需要有效的实施授权，例如大改动还没有方案授权。
+  - `plan_reconfirm` 表示已经授权、但授权材料在授权后改过；实施可以继续，交付前由人确认新内容。
   - `platform_missing` 需要安装并登录对应的 CLI。
   - `platform_failed` 只有确认为登录或权限问题时才请人处理。
   - `version_missing`：同步来的主分支锁定的 harness 版本本机没装，由人运行 `install --version`。
@@ -1515,6 +1519,7 @@ Agent 做到一半、门禁没有拒绝也没有遇到阻塞，自己结束了�
 | --- | --- |
 | 已合入主分支（远程交付已提交 PR/MR 且记录对应分支顶端） | 放行 |
 | 只写了方案与验收清单、还没有实施授权；或报 `plan_unapproved` | 放行：等用户同意实施 |
+| 报 `plan_reconfirm`：已授权但材料改过 | 放行并提示用户在交付前确认；实施不冻结 |
 | 只差人工确认门禁改动、首次接入确认，或主 Worktree 未就绪 | 放行：要人来做，汇报里说明 |
 | 未解除的上报绑定该分支、可信提交 SHA 和当前待验收义务快照 | 放行：已经把决定交给人；有新提交、义务集合变化、已 `resolved` 或旧记录缺少 HEAD 时不适用 |
 | 上报为 `unbound` | 不能凭此放行，仍按分支实际交付状态核对；恢复后重新 `escalate open` |
@@ -2474,7 +2479,8 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | `harness:tdd-red` 失败 | 看失败输出里的原因：没有新增或修改测试，就补会先失败的测试；测试在还原实现后仍然通过，说明它对旧实现也成立，要改成真正约束新行为的断言；测试在当前实现上就不通过，先修测试。行为不变的重构在提交信息里写 `Tdd-Waiver: 原因`，不要为了过检查凑一个对旧实现也成立的测试 |
 | `harness:changed-line-coverage` 失败 | 输出里列出了没被执行的改动行：补测试覆盖它们；整个文件“不在覆盖率报告里”时，检查覆盖率命令是否包含该文件，没有可执行代码的文件用 `include.exclude` 排除；不要靠调低 `threshold` 或改成 `observe` 过关，这类改动要人确认 |
 | `risk_unconfirmed` | 改动命中了 `risk.paths` 的敏感路径，验证与评审已通过；Agent 展示 `harness confirm --branch <分支>` 摘要，由人在自己的终端执行 `harness confirm --branch <分支> --yes`，之后让 Agent 重新运行交付命令 |
-| `plan_unapproved` | 大改动没有实施授权记录，或核心授权材料发生变化；失效原因带上具体条目差异。使用契约的任务由人针对新 hash 执行 `--confirm-contract`，旧任务继续按验收清单授权 |
+| `plan_unapproved` | 大改动还没有实施授权记录；补齐方案后由 Agent 照录用户原话执行 `approve --yes` |
+| `plan_reconfirm` | 已授权，但核心契约或旧式验收清单在授权后改过，原因带上具体条目差异。实施照常继续，交付前由人针对最终内容执行 `--confirm-contract`；删除本来不可执行的必需证据声明不算 |
 | `evidence_incomplete` | 核心契约或验收清单声明的必需证据缺失或过期；按检查 ID 和 `howToVerify` 补验并用 `attest` 登记，再重新 verify、review 和交付。评审预检阶段不会调用评审者 |
 | `evidence_scope_mismatch` | 必需检查的 `when` 没命中当前改动，报告不会进入对应阶段的计划；先核对被测实现、测试、夹具和配置路径，不反复登记无效报告 |
 | `acceptance:post-merge` | 清单写了合并后条目但本次改动没有命中任何 `post-merge` 检查；按报错给出的三条路径处理。门禁检查配置只从主分支读取，改在任务分支不会生效；已有义务时删除章节也不会取消义务 |
