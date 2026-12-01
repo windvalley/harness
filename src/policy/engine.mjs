@@ -53,6 +53,16 @@ function rulesOfKind(policy, kind) {
   return (policy.rules ?? []).filter((rule) => rule.kind === kind);
 }
 
+/**
+ * 规则的放行范围：固定写在 allow 里的，加上按项目配置算出来的（例如方案目录跟着 intent.plan.markers 走）。
+ * 动态范围放在 context.allowExtra 里，由调用方按落点所在项目算好，规则文件不必随项目配置改。
+ */
+function allowList(rule, context) {
+  const extra = context.allowExtra?.[rule.id];
+  if (!extra || extra.length === 0) return rule.allow ?? [];
+  return [...(rule.allow ?? []), ...extra];
+}
+
 export function evaluatePath({ policy, root, relPath, access, content, existingHeader, context = {}, viaShell = false }) {
   for (const rule of rulesOfKind(policy, access === "read" ? "read-protect" : "write-protect")) {
     // 命令写文件只适用声明了 includeShell 的规则，其余写保护规则的语义仍只针对写文件类工具。
@@ -60,7 +70,8 @@ export function evaluatePath({ policy, root, relPath, access, content, existingH
     if (!ruleApplies(rule, context)) continue;
     // 允许写入被 Git 忽略的本机文件；交付时再按目标 tree 检查它们是否会被覆盖。
     if (rule.allowIgnored && context.ignored) continue;
-    if (matchAny(relPath, rule.paths ?? []) && !matchAny(relPath, rule.allow ?? [])) {
+    const allow = allowList(rule, context);
+    if (matchAny(relPath, rule.paths ?? []) && !matchAny(relPath, allow)) {
       return deny(rule, relPath);
     }
   }
@@ -507,12 +518,29 @@ export function ruleApplies(rule, context) {
   if (rule.when === "main-worktree") return !context.linkedWorktree;
   if (rule.when === "on-main") return Boolean(context.onMainBranch);
   if (rule.when === "not-on-main") return !context.onMainBranch;
-  if (rule.when === "plan-pending") return Boolean(context.planPending);
+  // 方案是否待授权要读工作区，实时拦截里按需计算：只有真的求值 plan-pending 规则时才付这份 git 开销。
+  if (rule.when === "plan-pending") {
+    return typeof context.planPendingNow === "function" ? Boolean(context.planPendingNow()) : Boolean(context.planPending);
+  }
   return true;
 }
 
 function maskQuoted(text) {
   return text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+}
+
+/**
+ * 去掉引号与反斜杠后的写法，用来拦住 harness "confirm" --yes、git "stash"、git push origin ma\in 这类拆写。
+ * 只在被引用的内容不含空白时拆开：那是一个词（命令名、子命令、引用名），不是提交信息或正文。
+ * 含空白的引号内容（提交信息、--note 原话）换成空串，提到被禁命令时不误拦。
+ */
+function unquoteWords(text) {
+  return text
+    .replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (match, double, single) => {
+      const inner = double ?? single ?? "";
+      return /\s/.test(inner) ? '""' : inner.replace(/\\([\s\S])/g, "$1");
+    })
+    .replace(/\\([\s\S])/g, "$1");
 }
 
 const UNKNOWN_PLACE_NOTE =
@@ -547,12 +575,19 @@ export function evaluateShell({ policy, command, context = {}, cwd, locate }) {
     for (const target of targets) {
       for (const pattern of rule.patterns ?? []) {
         const re = new RegExp(pattern);
-        // 整串规则看原文，也看去掉引号与反斜杠后的写法，防止 harness "confirm" --yes 这类拆写绕过；
-        // 逐段规则忽略引号内文字，避免提交信息提到被禁命令时误拦。
+        // 整串规则默认看原文与去掉引号后的写法，防止 harness "confirm" --yes 这类拆写绕过；
+        // 规则声明 dequote="words" 时只看拆开单词后的文本：引号里成句的提交信息、--note 原话不算使用，
+        // 而 HARNESS_MAIN_BYPASS=1 这类赋值和 git push origin "main" 这类引用名拆开后仍然命中。
+        // 逐段规则先按引号内文字屏蔽匹配（提交信息提到被禁命令时不误拦），再补一次只拆单词的匹配，
+        // 否则 git "stash"、git s\tash 这类在命令名上做引号或转义的写法会直接放行。
+        const dequoted = rule.scope === "whole" && rule.dequote === "words";
         const hit =
           rule.scope === "whole"
-            ? re.test(target.raw) || re.test(target.raw.replace(/["'\\]/g, ""))
-            : re.test(maskQuoted(target.raw)) || re.test(maskQuoted(target.norm));
+            ? dequoted
+              ? re.test(unquoteWords(target.raw))
+              : re.test(target.raw) || re.test(target.raw.replace(/["'\\]/g, ""))
+            : re.test(maskQuoted(target.raw)) || re.test(maskQuoted(target.norm)) ||
+              re.test(unquoteWords(target.raw)) || re.test(unquoteWords(target.norm));
         if (hit) return deny(rule, unsure(target) ? `${target.raw}（${UNKNOWN_PLACE_NOTE}）` : target.raw);
       }
     }
@@ -683,7 +718,8 @@ function evaluateShellWrites({ policy, command, context, cwd, locate, locateTarg
         for (const abs of tokensChecked) {
           const placed = locateTarget(abs);
           if (placed.outsideRepo) continue;
-          const result = evaluatePath({ policy: { rules: [rule] }, root: placed.root, relPath: toRelative(placed.root, placed.path), access: "write", context: placed.context, viaShell: true });
+          const relPath = placed.relPath ?? toRelative(placed.root, placed.path);
+          const result = evaluatePath({ policy: { rules: [rule] }, root: placed.root, relPath, access: "write", context: placed.context, viaShell: true });
           if (result.decision === "deny") return deny(rule, `${raw}（行内脚本无法确定写入目标，又引用了 ${abs}）`);
         }
       }
@@ -701,7 +737,9 @@ function evaluateShellWrites({ policy, command, context, cwd, locate, locateTarg
       }
       const placed = locateTarget(abs);
       if (placed.outsideRepo) continue;
-      const result = evaluatePath({ policy, root: placed.root, relPath: toRelative(placed.root, placed.path), access: "write", context: placed.context, viaShell: true });
+      // 写入目标就地给出相对路径时（例如 .git 内部），用它判定；其余按落点所在 Worktree 换算。
+      const relPath = placed.relPath ?? toRelative(placed.root, placed.path);
+      const result = evaluatePath({ policy, root: placed.root, relPath, access: "write", context: placed.context, viaShell: true });
       if (result.decision === "deny") return { ...result, detail: `${raw}（写入 ${abs}）` };
     }
   }
@@ -722,9 +760,24 @@ function evaluateSearch({ policy, root, call, context }) {
     const byPath = evaluatePath({ policy, root, relPath: toRelative(root, call.path), access: "read", context });
     if (byPath.decision === "deny") return byPath;
   }
-  // 搜索工具没给具体路径时按文件名特征认：只有私钥与凭据算密钥，开发环境的环境文件不拦。
+  // 搜索工具常常只给 glob 不给路径：把项目自己的读保护范围当作 glob 一并比对，
+  // 再补上文件名特征（私钥、凭据），自定义的 read-protect 规则才不会因为走搜索而失效。
   const glob = String(call.glob ?? "");
-  if (glob && /\.pem\b|\.key\b|id_rsa|credentials/.test(glob)) {
+  if (!glob) return { decision: "allow" };
+  for (const rule of rulesOfKind(policy, "read-protect")) {
+    if (!ruleApplies(rule, context)) continue;
+    const allow = allowList(rule, context);
+    // 规则写成**/*.pem 时，glob 可能写成 *.pem：两边都按 glob 互相匹配，任一方向命中即算覆盖。
+    const covered = matchAny(glob, rule.paths ?? []) || (rule.paths ?? []).some((pattern) => {
+      try {
+        return matchAny(pattern, [glob]);
+      } catch {
+        return false;
+      }
+    });
+    if (covered && !matchAny(glob, allow)) return deny(rule, `glob=${glob}`);
+  }
+  if (/\.pem\b|\.key\b|id_rsa|credentials/.test(glob)) {
     const rule = rulesOfKind(policy, "read-protect")[0];
     if (rule) return deny(rule, `glob=${glob}`);
   }

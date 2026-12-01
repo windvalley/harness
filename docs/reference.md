@@ -1272,7 +1272,8 @@ git rebase -i <主分支>                  # 改前面几个，编辑器里把�
 ```
 
 Agent 按“正确做法”改道即可，实时拦截每次都会记进账本。
-`harness rules` 列出当前生效的全部规则，`harness check --kind shell --command "<命令>"` 可以手工判定一条命令。
+`harness rules` 列出当前生效的全部规则，末尾列出配置问题（未知的 `kind`、不认识的字段、无法编译的正则、写错的 `when`），有这类问题时退出码为 1；`harness check --kind shell --command "<命令>"` 可以手工判定一次调用。
+`check` 与实时拦截走同一条判定：不给 `--on-main` / `--linked-worktree` / `--ignored` 时按当前目录的真实分支、Worktree 与方案状态判定，命令的写入目标与解释器行内脚本也一并检查。
 确实不需要某条预设规则时，把它的 id 写进 `policy.json` 的 `disabled`；这属于门禁改动，合并前由人确认。
 
 ### 门禁改动与人工确认
@@ -1953,7 +1954,7 @@ TDD 当前实现与还原实现的测试、coverage 子命令同样保留已知�
 | `write-protect` | 写入的路径 | `paths`、`allow`、`allowIgnored`、`includeShell` | 实时拦截；没有 `layer: "agent"` 时 `pre-commit` 也按暂存的路径判定 |
 | `content-forbid` | 写入的内容 | `paths`、`patterns` | 实时拦截；没有 `layer: "agent"` 时 `pre-commit` 也按新增行判定 |
 | `generated-header` | 文件头带生成标记的文件不许手改 | `paths`、`headerPatterns` | 实时拦截 |
-| `shell-forbid` | 命令 | `patterns`、`scope` | 实时拦截 |
+| `shell-forbid` | 命令 | `patterns`、`scope`、`dequote` | 实时拦截 |
 | `shell-secret-access` | 命令里出现密钥文件 | `patterns`、`allowVerbs` | 实时拦截 |
 | `commit-message` | 提交信息 | `pattern`、`types`、`lang`、`header`、`body`、`forbidPatterns`、`example`，见“提交信息” | `commit-msg`；`verify`、`review` 前置检查；`status`；合并 |
 | `branch-name` | 任务分支命名 | `pattern`、`example`，见“分支命名” | Agent 建分支前实时拦截；`pre-commit` 与交付检查兜底；`status` 只读展示；`doctor` 配置诊断 |
@@ -1964,7 +1965,11 @@ TDD 当前实现与还原实现的测试、coverage 子命令同样保留已知�
 - `layer: "agent"` 表示只约束 Agent 的实时调用。
   git 层看不出是谁写的，入口由 `harness install` 生成后要能提交，所以 `protect-executor-entry` 带这个标记。
 - `shell-forbid` 默认逐段判定，引号里的文字不参与匹配，提交信息里提到被禁命令不会误拦；`scope: "whole"` 对整条命令的原文判定。
-- `write-protect` 默认只约束写文件类的工具调用；`includeShell: true` 让它也按写入目标判定 Shell 命令里能静态认出的写法（`main-worktree` 预设已开启），只对声明了的规则生效。
+  `scope: "whole"` 加 `dequote: "words"` 时只看去掉引号与转义后的写法，但引号里带空白的整段（提交信息、`--note` 原话）按正文处理、不参与匹配：
+  这样 `git push origin "main"`、`HARNESS_MAIN_BYPASS=1 git commit` 照样被拦，写一条提到这些开关的提交信息不会被误拦。
+  逐段规则在解除引号后仍按单次匹配补一次，`git "stash"`、`git st\ash` 这类拆写不会漏。
+- `write-protect` 默认只约束写文件类的工具调用；`includeShell: true` 让它也按写入目标判定 Shell 命令里能静态认出的写法（`main-worktree` 与 `plan-first` 预设已开启），只对声明了的规则生效。
+  这类规则的 `allow` 默认值之外，还会合并按项目配置算出的可写范围：`plan-pending` 规则额外放行 `intent.plan.markers` 所在目录与 `intent.dir` 指定的验收清单目录，项目改过方案目录时不需要同时改规则。
 
 规则改动在任务分支上不生效：git 钩子与实时拦截读的都是主分支的配置，合入后才生效。
 合入之前用 `harness golden --worktree` 按工作区的配置重放，确认新规则的判定符合预期。
@@ -2431,9 +2436,9 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
   密钥损坏或怀疑泄露时，由人在自己的终端运行 `harness key rotate --yes`：旧密钥移入 `retired/`，已有记录全部作废，进行中的分支重新 verify 与 review，涉及门禁的重新 confirm。
   Agent 只能运行不带 `--yes` 的预览；`--yes` 只对 `key rotate` 有意义，`key status` 始终是只读命令。
 - `HARNESS_MAIN_BYPASS`、`HARNESS_STORE`、`HARNESS_VERSION` 等环境变量与 `core.hooksPath` 设置能让门禁失效，只能由人在自己的终端使用，Agent 设置或读取它们会被拦截。
-- 默认的 `.git/hooks` 不入库，目前没有规则阻止 Agent 直接改写或删除其中的钩子，也没有拦截 `harness uninstall`。
+- 默认的 `.git/hooks` 不入库。`gate-self` 预设的 `git-internals-write` 规则按命令文本拦截直接改写 `.git/refs`、`.git/packed-refs`、`.git/config`、`.git/hooks` 的常见写法（重定向、`tee`、`sed -i`、`cp`/`mv`/`rm`），但它只认这些写法，自定义程序或非常规写法仍可能绕过；`harness uninstall` 也没有被拦截。
   钩子被删除或摘掉 harness 的块时，`harness doctor` 会报出来。
-- 路径规则只约束写文件、读文件类的工具调用，用 shell 命令读写同一个文件要靠 `shell-forbid` 一类的命令规则覆盖。
+- 路径规则默认只约束写文件、读文件类的工具调用。声明了 `includeShell` 的写保护规则会按写入目标检查 shell 命令，覆盖范围限于能静态认出的写法（重定向、`tee`、`sed -i`、`cp`/`mv`/`rm`/`truncate`/`dd`、已知解释器的行内脚本与绝对路径引用）；自定义程序自己的写入要靠 `shell-forbid` 一类的命令规则覆盖。
 - Claude Code、Codex、DeepSeek Harness 与 Antigravity 均需在当前客户端正确启用；Codex 没有信任钩子时没有实时拦截。
 - 收尾检查只能降低 Agent 提前停下的概率，不能保证它做完、做对：Agent 可以开一个上报再结束，或者在同一状态被拦满 `stop.idleBlocks` 次后结束。
   这两种情况都会留下记录（上报内容、`stop.unresolved`），由人在 `harness status`、合并输出或上报列表里核对。

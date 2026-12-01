@@ -10,6 +10,7 @@ import { loadLocalReviewers } from "../review/reviewers.mjs";
 import { resolvePolicy } from "../policy/resolve.mjs";
 import { findCommitRule, isStructuredRule, legacyConfigFields, resolveCommitRule, unknownRuleFields } from "../policy/commit-message.mjs";
 import { resolveBranchRule } from "../policy/branch-name.mjs";
+import { policyProblems } from "../policy/schema.mjs";
 import { extendedChecks, verifyConfigProblems } from "../verify/verify.mjs";
 import { packageVersion, MARK_START } from "./managed.mjs";
 import { leftoverWorktrees } from "../worktree/clean.mjs";
@@ -333,10 +334,14 @@ export function doctor({ cwd = process.cwd(), checkRemote = false } = {}) {
     const resolved = resolvePolicy(project.policy);
     const stats = { rules: resolved.rules.length, checks: project.verify.checks.length };
     const unknown = resolved.unknownDisabled;
+    // 拼错的 kind 或字段名会让规则静默失效；doctor 把它算成问题，让配置写坏能被发现。
+    const ruleProblems = policyProblems(resolved);
+    const policyDetail = `${stats.rules} 条拦截规则，${stats.checks} 项验证检查`;
+    const unknownDetail = unknown.length ? `；disabled 里有未知规则 ${unknown.join(", ")}` : "";
     checks.push({
       id: "project:policy",
-      ok: unknown.length === 0,
-      detail: `${stats.rules} 条拦截规则，${stats.checks} 项验证检查` + (unknown.length ? `；disabled 里有未知规则 ${unknown.join(", ")}` : ""),
+      ok: unknown.length === 0 && ruleProblems.length === 0,
+      detail: `${policyDetail}${unknownDetail}${ruleProblems.length ? `；规则配置有问题：${ruleProblems.slice(0, 6).join("；")}${ruleProblems.length > 6 ? ` 等 ${ruleProblems.length} 处` : ""}` : ""}`,
     });
     const messageCheck = commitMessageCheck(project);
     if (messageCheck) checks.push(messageCheck);

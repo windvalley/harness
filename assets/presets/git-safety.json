@@ -74,14 +74,17 @@
       "id": "main-ref-plumbing",
       "kind": "shell-forbid",
       "patterns": [
-        "\\bgit\\s+update-ref\\b.*refs/heads/(main|master)\\b",
-        "\\bgit\\s+branch\\s+(-f|--force)\\s+(main|master)\\b",
-        "\\bgit\\s+push\\b.*\\s(main|master)\\b",
-        "\\bgit\\s+push\\b.*\\brefs/heads/(main|master)\\b",
-        "\\bgit\\s+push\\b.*:(main|master)\\b"
+        "\\bgit\\s+update-ref\\b[^|;&]*refs/heads/(main|master)(?=[\\s\"']|$)",
+        "\\bgit\\s+branch\\s+(-f|--force)\\s+(main|master)(?=[\\s\"']|$)",
+        "\\bgit\\s+push\\b[^|;&]*\\s(main|master)(?=[\\s\"']|$)",
+        "\\bgit\\s+push\\b[^|;&]*\\brefs/heads/(main|master)(?=[\\s\"']|$)",
+        "\\bgit\\s+push\\b[^|;&]*:(main|master)(?=[\\s\"']|$)",
+        "\\bgit\\s+push\\b[^|;&]*\\s(?:--all|--mirror)\\b",
+        "\\bgit\\s+push\\b[^|;&]*\\s(?:main|master)\\s*:",
+        "\\bgit\\s+push\\b[^|;&]*\\+?(?:main|master)(?=[\\s\"']|$)"
       ],
       "reason": "本地主分支只允许通过 harness merge 更新，推送主分支需要单独授权",
-      "fix": "本地主分支只允许通过 harness merge 更新，远程交付下由 harness sync 快进；推送主分支需要单独授权，提交任务分支用 harness submit --branch <任务分支>"
+      "fix": "本地主分支只允许通过 harness merge 更新，远程交付下由 harness sync 快进；--all 与 --mirror 会把主分支一起推上去，同样需要单独授权；提交任务分支用 harness submit --branch <任务分支>"
     }
   ]
 }
