@@ -248,6 +248,7 @@ function projectSnapshot(project, { cutoff, now, includeHealth }) {
         const obligations = openPostMergeObligations({ cwd: project.mainWorktree });
         snapshot.postMerge = {
           pending: obligations.open.map((item) => ({ checkId: item.checkId, branch: item.branch, howToVerify: redact(item.howToVerify ?? ""), problem: item.problem ? redact(item.problem) : null })),
+          stale: (obligations.stale ?? []).map((item) => ({ checkId: item.checkId, branch: item.branch, closedAt: item.closedAt })),
         };
       } catch (error) {
         warnings.push(errorWarning("obligations_read_failed", error));

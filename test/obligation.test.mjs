@@ -339,3 +339,49 @@ describe("合并后验收义务：数据", () => {
     assert.match(done.stdout, /交付与合并后验收均完成/);
   });
 });
+
+describe("已关闭义务的过期复核：只提示不阻塞", () => {
+  test("关闭时记下覆盖摘要；主分支之后改到同一批文件时提示复核，退出码不受影响", () => {
+    const repo = setup();
+    task(repo, "task/a");
+    deliver(repo, "task/a");
+    assert.equal(attest(repo, "task/a").status, 0);
+    const records = readdirSync(obligationDir(repo)).map((name) => JSON.parse(readFileSync(join(obligationDir(repo), name), "utf8")));
+    assert.equal(records.length, 1);
+    assert.ok(records[0].closedBy.scope, "关闭时记下覆盖文件摘要");
+
+    const done = status(repo, "task/a");
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.doesNotMatch(done.stdout, /建议复核/);
+
+    // 主分支直接改到 release-smoke 覆盖的 src/**：义务已经关闭，这里只提示复核。
+    git(repo.root, "checkout", "-q", "main");
+    commit(repo.root, "fix(demo): 改到覆盖文件\n\n- 改 src 下的实现", { "src/a.js": "changed\n" });
+    const stale = status(repo, "task/a");
+    assert.equal(stale.status, 0, "过期复核不改变退出码");
+    assert.match(stale.stdout, /主分支又改到它覆盖的文件/);
+    assert.doesNotMatch(stale.stdout, /合并后验收待完成/);
+
+    const postMerge = repo.cli("status", "--post-merge");
+    assert.equal(postMerge.status, 0, "没有未关闭的义务时退出码仍是 0");
+    assert.match(postMerge.stdout, /建议复核 release-smoke/);
+  });
+
+  test("升级前关闭、没有记下摘要的旧义务不产生复核提示", () => {
+    const repo = setup();
+    task(repo, "task/a");
+    deliver(repo, "task/a");
+    assert.equal(attest(repo, "task/a").status, 0);
+    // 模拟旧记录：去掉 closedBy.scope。
+    const dir = obligationDir(repo);
+    const name = readdirSync(dir)[0];
+    const path = join(dir, name);
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    record.closedBy.scope = null;
+    writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+    git(repo.root, "checkout", "-q", "main");
+    commit(repo.root, "fix(demo): 改到覆盖文件\n\n- 改 src 下的实现", { "src/a.js": "changed\n" });
+    const stale = status(repo, "task/a");
+    assert.doesNotMatch(stale.stdout, /主分支又改到它覆盖的文件/);
+  });
+});

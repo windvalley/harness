@@ -184,7 +184,9 @@ export function attestCheck({ cwd, branch, checkId, command, report, note = "", 
     note: redact(String(note ?? "").trim()),
     createdAt: new Date().toISOString(),
   });
-  const closed = phase === POST_MERGE ? closeObligations({ root, branch, branchTip: branchHead, checkId, at: head, reportSha256: record.report.sha256 }) : [];
+  const closed = phase === POST_MERGE
+    ? closeObligations({ root, branch, branchTip: branchHead, checkId, at: head, reportSha256: record.report.sha256, scope: record.scope })
+    : [];
   // 记下定义是从哪来的：登记用了历史定义时，事后核对不必再猜当时按哪份配置判定。
   appendLedger(root, { event: "attest", branch, checkId, phase, head, definitionFrom: resolved.source, closed: closed.length });
   return { ...record, closedObligations: closed.length };

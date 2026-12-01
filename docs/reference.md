@@ -505,6 +505,9 @@ Agent 开始任务前先判断分级，规则写在 `.harness/rules/core.md`，�
   已经有授权记录、只是授权材料在授权后改过的分支报 `plan_reconfirm`：实施可以继续，交付前由人确认新内容。
 - 合并输出、`harness status` 与 `harness approve --branch <分支>` 的摘要都会显示记录下来的原话，你可以随时核对 Agent 是否真的得到了你的同意。
   每次授权另外在账本里留下原话与验收清单指纹，记录被下一次授权覆盖后仍可回溯；展示时同样会再遮一次凭据。
+- 授权记录按分支名归一化后存一份。两条分支只在 `/`、空格这类字符上不同（例如 `feat/login` 与 `feat-login`）时会落到同一个名字，
+  后授权的一条会覆盖前一条，所以 `approve` 在写入前会发现并拒绝，提示先给其中一条分支改名；不会静默覆盖已有授权。
+  两个会话同时对同一分支持续授权时，后写入的一方会读到自己那份之外的记录变化，拒绝覆盖并提示核对最新记录后再执行一次。
 - 首次记录授权时方案目录里必须有 `contract.md`，缺少时 `approve` 预览提示按模板补写，`approve --yes` 拒绝且不写记录；主分支上其他任务的契约不能借用。
 - 授权只绑定核心契约内容，验收清单、行为说明与实施方案在契约范围内可以持续修订；重要技术取舍可用 `harness amend --branch <分支> --reason "<原因>"` 留下签名修订记录。
   核心契约变化后实施不冻结：Agent 按新判断继续做，交付前先展示具体条目差异，再由你在自己的终端用 `--confirm-contract <新hash>` 针对最终内容确认一次；旧原话只用于审计，不能冒充对新契约的同意。
@@ -1089,6 +1092,11 @@ harness merge --branch feature/login
 会话在这个状态下收尾时，收尾检查会拦下，并给出 `howToVerify` 与填好分支名、检查 ID 的 `harness attest` 命令。
 收尾检查只认本会话推进过的分支：换了新会话，不会被拦，要靠 `status --post-merge` 查。
 
+登记时 harness 会记下这项检查当时覆盖文件的内容摘要。
+之后主分支又改到同一批文件（`when` 范围内）时，`status` 与 `status --post-merge` 会多一行 `post-merge:stale` 提示“可按需重跑”。
+这条提示只帮人判断这次验收是否还代表当前代码：它不重开义务、不拦截交付、不改变退出码，`verify` 与 `merge` 也不会因此多跑一轮。
+要重跑就在主 Worktree 按 `howToVerify` 再执行一次并重新 `attest`，不重跑也不影响已完成的判定。
+
 **4. 在主 Worktree 执行并登记**
 
 harness 不部署，也不核对测试环境部署的是哪个提交。
@@ -1651,6 +1659,15 @@ node "$harness_source/bin/harness.mjs" install --recover
 
 `doctor` 用安装锁判断这次记录是“另一个安装正在进行”还是“上一次中断留下的”：前者报告 `install:in-progress` 并显示持有者的 pid，不要执行恢复；后者才报告 `install:recovery`。
 进行中的安装还在写项目文件，此时 `install --dry-run` 会直接说明原因，不基于半写状态生成计划。
+
+拿不准该用哪种恢复方式时，先只读预演一次：
+
+```bash
+node "$harness_source/bin/harness.mjs" install --recover --dry-run
+```
+
+它逐项列出每个目标是“回滚到安装前”“已经是安装前状态”还是“已被改动、会保留”，并给出严格模式会被挡住几项、有几份私有备份；不改项目文件、不改恢复记录、不取安装锁，另一个安装正在进行时也照样能看。
+预演后按需要选择下面的默认恢复或 `--adopt`。
 
 默认恢复要求回到原 Worktree、原分支和原提交。回不去时（原地提交过、改过分支名、Worktree 已删除，或恢复记录损坏）用下面两条通道之一：
 
@@ -2432,9 +2449,10 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过写法，不防拥有本机权限、有意破坏的人或进程。
 
 - 签名密钥在你的用户目录里，能读到它的进程就能伪造记录。
-  `harness key status` 查看密钥指纹、权限，以及本仓库有多少记录能被当前密钥校验。
-  密钥损坏或怀疑泄露时，由人在自己的终端运行 `harness key rotate --yes`：旧密钥移入 `retired/`，已有记录全部作废，进行中的分支重新 verify 与 review，涉及门禁的重新 confirm。
+  `harness key status` 查看密钥指纹、权限，以及本仓库有多少记录能被当前密钥校验；统计覆盖验证证据、评审、确认、授权、义务、外部证据（`attestation`）与远程提交（`submit`）记录。
+  密钥损坏或怀疑泄露时，由人在自己的终端运行 `harness key rotate --yes`：旧密钥移入 `retired/`，已有记录全部作废，进行中的分支重新 verify 与 review，涉及门禁的重新 confirm，已登记的外部证据要重新 `attest`，未完成的远程提交要重新 `submit`。
   Agent 只能运行不带 `--yes` 的预览；`--yes` 只对 `key rotate` 有意义，`key status` 始终是只读命令。
+- 记录写入先落临时文件再原子改名：被强杀时只会留下完整的旧记录，不会留下半截 JSON 让后续读取报“无法解析”。
 - `HARNESS_MAIN_BYPASS`、`HARNESS_STORE`、`HARNESS_VERSION` 等环境变量与 `core.hooksPath` 设置能让门禁失效，只能由人在自己的终端使用，Agent 设置或读取它们会被拦截。
 - 默认的 `.git/hooks` 不入库。`gate-self` 预设的 `git-internals-write` 规则按命令文本拦截直接改写 `.git/refs`、`.git/packed-refs`、`.git/config`、`.git/hooks` 的常见写法（重定向、`tee`、`sed -i`、`cp`/`mv`/`rm`），但它只认这些写法，自定义程序或非常规写法仍可能绕过；`harness uninstall` 也没有被拦截。
   钩子被删除或摘掉 harness 的块时，`harness doctor` 会报出来。
