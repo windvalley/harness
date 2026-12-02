@@ -8,7 +8,7 @@
     "harness": "./bin/harness.mjs"
   },
   "scripts": {
-    "test": "node --test 'test/*.test.mjs'",
+    "test": "node --test --test-concurrency=24 'test/*.test.mjs'",
     "conformance": "node bin/harness.mjs conformance",
     "docs:build": "node docs/build.mjs",
     "docs:check": "node docs/build.mjs --check"
