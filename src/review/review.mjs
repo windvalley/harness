@@ -270,10 +270,15 @@ const PROVIDER_SWITCHES = [
   "CLAUDE_CODE_USE_MANTLE",
 ];
 
+// Claude Code 桌面端这类宿主会给子进程注入托管登录态：子进程不是宿主，拿不到凭据刷新，
+// 保留时会报 Not logged in，或让宿主登录态盖过评审者自己配置的端点与 key。评审进程一律不继承这两个开关。
+const HOST_AUTH_SWITCHES = ["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_HOST_AUTH_ENV_VAR"];
+
 function claudeInvocation({ cwd, prompt, entry, profile, scratch, stream }) {
   const env = { ...process.env };
   // 本机有备选评审者时限制重试次数，避免单个无效端点长时间拖住回退。
   if (entry.source === "local") env.CLAUDE_CODE_MAX_RETRIES ??= "2";
+  for (const name of HOST_AUTH_SWITCHES) delete env[name];
   let settingsFile = userSettingsFile();
   if (scratch) {
     // 评审者自带端点与 key 时，不继承其他提供商的认证与路由设置。
