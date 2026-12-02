@@ -25,6 +25,7 @@ import { describePlan, planReviewers, projectReviewConfig, projectReviewerNote, 
 import { reviewerCommand } from "./review/reviewers-cmd.mjs";
 import { loadLocalReviewers, reviewersFile } from "./review/reviewers.mjs";
 import { approveConfirm, confirmSummary, formatSummary } from "./confirm/confirm.mjs";
+import { approveReviewWaiver, reviewWaiver } from "./review/waiver.mjs";
 import { MISSING_CONTRACT, amendPlan, approvePlan, formatPlanSummary, planApprovalPreflight, planSummary, riskHints } from "./plan/plan.mjs";
 import { DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS, DEFAULT_PLAN_MAX_QUERIES, DEFAULT_PLAN_TIMEOUT_SECONDS, reviewPlan } from "./plan/planreview.mjs";
 import { checkCommitMessage, checkStaged, guardReference } from "./githook.mjs";
@@ -63,7 +64,9 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
                                                     定向调试验证，默认读当前工作区；结果不作为正式证据
   attest   --branch <名称> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]
                                                     登记已成功的外部检查，绑定检查定义与覆盖文件；合并后检查用 --at 指定被测的主分支提交
-  review   --branch <名称> [--exploratory] [--json]   独立评审；探索性结果与正式证据隔离
+  review   --branch <名称> [--exploratory] [--fresh] [--json]
+                                                    独立评审；同一提交已有结果时直接复用，--fresh 强制重评；探索性结果与正式证据隔离
+  review   waive --branch <名称> [--yes]             连续多轮评审未通过时豁免评审；--yes 仅由人在自己的终端执行
   review-plan --branch <名称> [--all]               方案评审：只给建议，默认只展示 high 及以上，--all 展示全部
               [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]
                                                     总时限默认 ${DEFAULT_PLAN_TIMEOUT_SECONDS} 秒，单次默认 ${DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS} 秒，读仓库最多 ${DEFAULT_PLAN_MAX_QUERIES} 次
@@ -362,16 +365,18 @@ function printReviewerHint() {
 }
 
 async function cmdReview(argv) {
-  const { values } = parseArgs({ args: argv, options: { branch: { type: "string" }, json: { type: "boolean", default: false }, exploratory: { type: "boolean", default: false } } });
+  // 子命令形式：harness review waive --branch <名称> [--yes]
+  if (argv[0] === "waive") return cmdReviewWaive(argv.slice(1));
+  const { values } = parseArgs({ args: argv, options: { branch: { type: "string" }, json: { type: "boolean", default: false }, exploratory: { type: "boolean", default: false }, fresh: { type: "boolean", default: false } } });
   if (!values.branch) {
-    process.stderr.write("用法: harness review --branch <名称>\n");
+    process.stderr.write("用法: harness review --branch <名称> [--fresh]\n");
     return 2;
   }
   // 评审花钱也花时间，提交信息不合规时先拒绝，改写提交后重来。
   const blocked = messageGate({ cwd: process.cwd(), branch: values.branch, label: "评审" });
   if (blocked) return blocked;
   try {
-    const record = await reviewBranch({ cwd: process.cwd(), branch: values.branch, exploratory: values.exploratory });
+    const record = await reviewBranch({ cwd: process.cwd(), branch: values.branch, exploratory: values.exploratory, fresh: values.fresh });
     if (values.json) {
       print(JSON.stringify(record, null, 2));
       return record.verdict === "approve" ? 0 : 1;
@@ -551,6 +556,40 @@ async function cmdSync(argv) {
       return DELIVERY_EXIT[error.code] ?? 1;
     }
     throw error;
+  }
+}
+
+async function cmdReviewWaive(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: { branch: { type: "string" }, yes: { type: "boolean", default: false }, note: { type: "string" } },
+  });
+  if (!values.branch) {
+    process.stderr.write("用法: harness review waive --branch <名称> [--yes] [--note 说明]\n");
+    return 2;
+  }
+  const branch = values.branch;
+  if (!values.yes) {
+    try {
+      const { stall } = reviewWaiver({ cwd: process.cwd(), branch });
+      print(`分支: ${branch}`);
+      print(`连续评审未通过: ${stall.count} 轮（阈值 ${stall.threshold}）`);
+      print("豁免后本次交付不再要求独立评审通过；证据、门禁确认与其他门禁照常生效，记录写进账本供事后审计。");
+      print(`\n以上为只读摘要。Agent 只展示摘要，对话同意不能代替人工豁免。\n${humanExecutes(`harness review waive --branch ${branch} --yes`)}`);
+      return 0;
+    } catch (error) {
+      process.stderr.write(`不能豁免: ${error.message}\n`);
+      return 1;
+    }
+  }
+  try {
+    const { record } = approveReviewWaiver({ cwd: process.cwd(), branch, note: values.note ?? "" });
+    print(`已豁免分支 ${branch} 在提交 ${record.branchCommit.slice(0, 12)} 上的独立评审（连续 ${record.rejectedRounds} 轮未通过，豁免人 ${record.by}）。`);
+    print(`接下来运行 harness status --branch ${branch} 确认门禁状态，再交付。`);
+    return 0;
+  } catch (error) {
+    process.stderr.write(`豁免失败: ${error.message}\n`);
+    return 1;
   }
 }
 

@@ -71,6 +71,14 @@
       "fix": "需要轮换时告知用户，由用户在自己的终端执行 .harness/bin/harness key rotate --yes；只查看现状用 harness key status"
     },
     {
+      "id": "review-waive-human-only",
+      "kind": "shell-forbid",
+      "scope": "whole",
+      "patterns": ["\\bharness(\\.mjs)?\\s+review\\s+waive\\b[^|;&]*--yes\\b"],
+      "reason": "连续多轮评审未通过后豁免评审必须由人决定，Agent 代为执行等于自己给自己放行",
+      "fix": "Agent 先运行不带 --yes 的 harness review waive --branch <分支> 展示连续拒绝轮数；由人在自己的终端执行：.harness/bin/harness review waive --branch <分支> --yes。在 Claude Code 里用户可以在输入框里用 ! 前缀直接执行"
+    },
+    {
       "id": "confirm-human-only",
       "kind": "shell-forbid",
       "scope": "whole",

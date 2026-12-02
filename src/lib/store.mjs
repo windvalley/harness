@@ -201,6 +201,7 @@ const RERUN = {
   evidence: "harness verify --branch <分支>",
   "verify-targeted": "harness verify --check <检查ID>",
   review: "harness review --branch <分支>",
+  "review-waiver": humanExecutes("harness review waive --branch <分支> --yes"),
   "review-exploratory": "harness review --branch <分支> --exploratory",
   "review-history": "harness review --branch <分支>",
   confirm: "harness confirm --branch <分支> --yes",
@@ -218,6 +219,7 @@ function rerunHint(kind) {
   const command = RERUN[kind];
   if (!command) return `重新生成 ${kind} 记录`;
   if (kind === "confirm") return humanExecutes(command);
+  if (kind === "review-waiver") return command;
   if (kind === "plan") return agentAfterConsent("重新同意实施", command);
   if (kind === "plan-stages") return agentAfterConsent("重新同意授权覆盖全部阶段", command);
   return `重新运行 ${command}`;

@@ -188,6 +188,10 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
   if (status.codes.includes("plan_reconfirm")) {
     return { branch, human: `${branch}：核心授权契约或验收清单在授权后改过，交付前需要你确认新内容；Agent 先运行 harness approve --branch ${branch} 展示差异，再按预览给出的命令在你的终端确认` };
   }
+  // 连续拒绝到阈值后由人决定：再改一版、换修法，还是豁免评审直接交付；Agent 不再自动重跑评审。
+  if (status.codes.includes("review_stalled") || status.codes.includes("review_waiver_stale")) {
+    return { branch, human: `${branch}：独立评审已连续多轮未通过或在豁免后失效，需要你决定继续修复还是豁免评审交付；Agent 先说明评审卡住的验收条目与已尝试的修法，再按你的决定执行` };
+  }
   // 剩下的都要人来做（门禁改动确认、主 Worktree 不洁净），交给 Agent 的汇报说明。
   if (status.blockers.length > 0) return null;
   if (status.delivery.mode === "remote") {

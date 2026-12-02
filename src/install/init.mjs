@@ -21,11 +21,13 @@ function defaultConfig({ mainBranch }) {
       requireEvidence: true,
       requireReview: true,
     },
-    // 只放判据：哪些级别的发现阻断合并、单次评审能接受的 diff 字符数（超过时拒绝评审并给出拆分建议）。
+    // 只放判据：哪些级别的发现阻断合并、单次评审能接受的 diff 字符数（超过时拒绝评审并给出拆分建议）、
+    // 同一分支连续几轮未通过时停止自动重试并交给人决定。
     // 用哪个评审客户端、模型、推理强度和端点是各机器自己的事，放在本机 ~/.config/harness/reviewers.json，用 harness reviewer 管理。
     review: {
       blockSeverities: ["high", "critical"],
       maxDiffChars: 300000,
+      consecutiveRejects: 5,
     },
     // plan：任务分级的机械判定，plan-first 预设据此要求先有实施授权；exclude 里的文件不计入代码改动行数。
     intent: { mode: "checklist", dir: "acceptance", plan: planSettings({}) },

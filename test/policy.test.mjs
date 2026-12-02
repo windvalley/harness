@@ -52,6 +52,8 @@ describe("人工确认命令不能靠引号绕过", () => {
     '.harness/bin/harness confirm --branch task/x "--yes"',
     '.harness/bin/harness "key" rotate --yes',
     ".harness/bin/harness key 'rotate' \\--yes",
+    '.harness/bin/harness review "waive" --branch task/x --yes',
+    ".harness/bin/harness review waive --branch task/x --yes",
   ];
   for (const command of forbidden) {
     test(command, () => assert.equal(decide({ kind: "shell", command }).decision, "deny"));
@@ -60,6 +62,7 @@ describe("人工确认命令不能靠引号绕过", () => {
   test("只读摘要与引号里提到命令的提交信息不受影响", () => {
     assert.equal(decide({ kind: "shell", command: '.harness/bin/harness "confirm" --branch task/x' }).decision, "allow");
     assert.equal(decide({ kind: "shell", command: ".harness/bin/harness status --branch task/x" }).decision, "allow");
+    assert.equal(decide({ kind: "shell", command: ".harness/bin/harness review waive --branch task/x" }).decision, "allow", "不带 --yes 的摘要展示可以执行");
   });
 });
 
