@@ -18,6 +18,8 @@ import { assertRequiredEvidence } from "../verify/required.mjs";
 export const REVIEW_KIND = "review";
 // diff 上限可以在 review.maxDiffChars 里调整；提交说明与文件统计各自另有上限，不挤占 diff 的额度。
 export const DEFAULT_MAX_DIFF_CHARS = 300_000;
+// 连续拒绝到第几轮交给用户决定：轮次按"每轮都是新提交"累计，同一提交重复评审不重复计数。
+export const DEFAULT_CONSECUTIVE_REJECTS = 5;
 const MAX_COMMIT_CHARS = 20_000;
 const MAX_STAT_CHARS = 20_000;
 
@@ -675,6 +677,15 @@ export function maxDiffChars(config = {}) {
   return value;
 }
 
+/** 连续拒绝到几轮时交给用户决定，取 review.consecutiveRejects，没配置时用默认值。 */
+export function rejectThreshold(config = {}) {
+  const value = config.consecutiveRejects ?? DEFAULT_CONSECUTIVE_REJECTS;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`review.consecutiveRejects 必须是正整数，当前是 ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
 /** 按顶层目录把改动分组，给出每组的大小，便于把一次大改拆成几次可评审的提交。 */
 export function splitSuggestion(root, baseCommit, branchCommit, totalChars, maxChars = DEFAULT_MAX_DIFF_CHARS) {
   const paths = gitOk(root, ["diff", "--name-only", "--no-renames", baseCommit, branchCommit]).split("\n").filter(Boolean);
@@ -886,7 +897,7 @@ function findingKey(finding) {
   return `f-${createHash("sha256").update(normalized.join("\0")).digest("hex").slice(0, 16)}`;
 }
 
-function previousFindingHistory(root, branch) {
+function branchReviewHistory(root, branch) {
   const dir = join(dataDir(root), "review-history");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
@@ -896,11 +907,37 @@ function previousFindingHistory(root, branch) {
       return found.ok && found.record.branch === branch ? found.record : null;
     })
     .filter(Boolean)
-    .sort((a, b) => String(a.reviewedAt).localeCompare(String(b.reviewedAt)))
-    .at(-1)?.findings ?? [];
+    .sort((a, b) => String(a.reviewedAt).localeCompare(String(b.reviewedAt)));
 }
 
-export async function reviewBranch({ cwd, branch, log = console.error, reviewer = runReviewer, exploratory = false }) {
+function previousFindingHistory(root, branch) {
+  return branchReviewHistory(root, branch).at(-1)?.findings ?? [];
+}
+
+/**
+ * 连续拒绝按轮次计数，不按发现指纹：每轮拒绝后重新评审时，替换掉的旧发现是否还是"同一个问题"由人判断，
+ * 机械计数只回答"这个分支连续几轮没有通过、提交有没有确实变化"。
+ * 通过一轮就把计数清零；同一提交重复评审不重复计数。
+ */
+export function reviewProgress(previous, { rejected, branchCommit }) {
+  if (!rejected) return { consecutiveRejects: 0, consecutiveNoProgress: 0, lastRejectedCommit: null };
+  const sameCommit = previous?.lastRejectedCommit === branchCommit;
+  const chain = sameCommit ? (previous?.consecutiveRejects ?? 1) : (previous?.consecutiveRejects ?? 0) + 1;
+  return {
+    consecutiveRejects: chain,
+    consecutiveNoProgress: sameCommit ? (previous?.consecutiveNoProgress ?? 1) : chain,
+    lastRejectedCommit: branchCommit,
+  };
+}
+
+/** 连续拒绝达到 review.consecutiveRejects 时，由人决定继续修还是豁免评审交付，Agent 不再自动重跑。 */
+export function resolveReviewStall(record, config = {}) {
+  const threshold = rejectThreshold(config);
+  const count = record?.consecutiveNoProgress ?? 0;
+  return { count, threshold, stalled: count >= threshold };
+}
+
+export async function reviewBranch({ cwd, branch, log = console.error, reviewer = runReviewer, exploratory = false, fresh = false }) {
   const project = loadGateProject(cwd, { branch });
   assertBranchRule({ project, ref: branch });
   const root = project.root;
@@ -952,8 +989,22 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
       throw error;
     }
   }
+  // 同一提交已经有正式评审记录时直接复用：没有新提交，再跑一次只会得到同样的结论，白花时间与费用。
+  // 复用必须放在证据与必需证据预检之后：检查定义变过之后，旧记录已经不能代表当前门禁。
+  // 需要重新判断（例如怀疑上一次评审有误）时用 --fresh。
+  if (!exploratory && !fresh) {
+    const existing = readRecord(root, REVIEW_KIND, branchCommit);
+    if (existing.ok) {
+      log(`[review] 提交 ${branchCommit.slice(0, 10)} 已有正式评审结果，直接复用；需要重新评审时加 --fresh`);
+      return existing.record;
+    }
+  }
   const evidenceText = [
     `状态: ${evidence.record?.status ?? "not_run"}`,
+    // 评审据此核对"分支级 verify"这类验收条目：只说 passed 时看不出验证跑在哪个提交上。
+    ...(evidence.record?.head
+      ? [`来源: harness verify --branch ${branch}，验证的是提交 ${evidence.record.head}，完成于 ${evidence.record.finishedAt ?? "未记录"}；本次评审的提交 ${branchCommit}${evidence.record.head === branchCommit ? " 相同" : " 不同"}`]
+      : ["来源: 没有可核对的验证来源（不是分支级 harness verify，或记录缺少提交）"]),
     `变更文件数: ${evidence.record?.changedCount ?? 0}`,
     ...(evidence.record?.checks ?? []).map((check) => `- ${check.id}: exit=${check.exit}${check.reused ? " (复用)" : ""} ${check.cmd}${check.id.startsWith("harness:") && check.note ? ` - ${check.note}` : ""}`),
     ...(evidence.record?.attested ?? []).map((item) => `- 外部证据 ${item.id}: 已登记于 ${item.attestedAt}\n  命令: ${redact(item.command)}\n  报告: ${item.report.path}（SHA-256 ${item.report.sha256}）\n  报告摘要:\n${redact(item.report.excerpt)}`),
@@ -1065,7 +1116,16 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   }
 
   const previousFindings = exploratory ? [] : previousFindingHistory(root, branch);
+  const progress = exploratory ? null : reviewProgress(branchReviewHistory(root, branch).at(-1), {
+    rejected: verdict !== "approve",
+    branchCommit,
+  });
+  const stall = progress ? resolveReviewStall(progress, config) : null;
   const previousByKey = new Map(previousFindings.map((item) => [item.findingKey, item]));
+  // 连续拒绝到阈值时不再自动进入下一轮：由人决定继续修还是豁免评审交付，评审记录照常写入。
+  if (stall?.stalled) {
+    log(`[review] 同一分支已连续 ${stall.count} 轮评审未通过（阈值 ${stall.threshold}），本轮结论仍然保留；是否继续修复或豁免评审交付由用户决定`);
+  }
   const currentFindings = structured.findings.map((item) => {
     const key = findingKey(item);
     const blocking = blockingFindings([item], blockSeverities).length > 0;
@@ -1094,6 +1154,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
     findings: currentFindings,
     findingHistory,
     blocking,
+    ...(progress ?? {}),
     ...(chunked ? { reviewMode: "chunked", chunked } : {}),
     acceptanceSource: acceptance?.source ?? null,
     hadAcceptance: Boolean(acceptance),
@@ -1115,6 +1176,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
       verdict,
       rejectionReasons,
       findings: findingHistory,
+      ...progress,
       reviewedAt: record.reviewedAt,
     });
   }

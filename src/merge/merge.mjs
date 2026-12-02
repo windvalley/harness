@@ -39,6 +39,7 @@ import { unresolvedStop } from "../stop/session.mjs";
 import { entryTouched, followUps } from "../install/followups.mjs";
 import { ensureHooksPath } from "../install/install.mjs";
 import { REVIEW_KIND, reviewerSummary } from "../review/review.mjs";
+import { reviewWaiverState } from "../review/waiver.mjs";
 import { chunkedRecordProblem } from "../review/chunks.mjs";
 import { approvalState, assessRisk, formatRevisionSummary, planEnforced, reapprovalGuidance, revisionSummary } from "../plan/plan.mjs";
 import { assertRequiredEvidence, requiredEvidenceDefinitions } from "../verify/required.mjs";
@@ -491,12 +492,24 @@ export async function checkGates({ project, root, branch, log = console.error, l
         }
         log(`[${label}] 复用该分支已通过的独立评审，评审者: ${reviewerSummary(review.record)}`);
       } else {
-        throw new MergeError(
-          review.ok
-            ? `独立评审未通过：${chunkedRecordProblem(review.record) ?? review.record.verdict}，不能继续。修复后重新运行 harness review --branch ${branch}`
-            : `缺少对该分支的独立评审: ${review.reason}。运行 harness review --branch ${branch}`,
-          review.ok ? "review_blocked" : "review_missing",
-        );
+        // 连续拒绝到阈值后，人在自己的终端记录的豁免可以替代这一份被拒的评审；豁免按提交与主分支双重绑定。
+        const waived = reviewWaiverState({ root, branch, branchCommit, mainCommit });
+        if (waived.usable) {
+          log(`[${label}] 该分支的独立评审已由人豁免（${waived.waiver.by}，连续 ${waived.waiver.rejectedRounds} 轮未通过），不再要求评审通过`);
+          reviewRecord = review.record;
+        } else if (waived.waiver) {
+          throw new MergeError(
+            `独立评审已被人工豁免，但豁免不再覆盖当前交付：${waived.reason}。重新运行 harness review 后再由人决定是否重新豁免`,
+            "review_waiver_stale",
+          );
+        } else {
+          throw new MergeError(
+            review.ok
+              ? `独立评审未通过：${chunkedRecordProblem(review.record) ?? review.record.verdict}，不能继续。修复后重新运行 harness review --branch ${branch}`
+              : `缺少对该分支的独立评审: ${review.reason}。运行 harness review --branch ${branch}`,
+            review.ok ? "review_blocked" : "review_missing",
+          );
+        }
       }
       reviewRecord = review.record;
     }

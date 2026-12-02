@@ -740,7 +740,7 @@ describe("评审者的显示", () => {
     const init = fresh.rawCli("init");
     assert.equal(init.status, 0, init.stderr);
     const generated = JSON.parse(readFileSync(join(fresh.root, ".harness/config.json"), "utf8"));
-    assert.deepEqual(Object.keys(generated.review).sort(), ["blockSeverities", "maxDiffChars"]);
+    assert.deepEqual(Object.keys(generated.review).sort(), ["blockSeverities", "consecutiveRejects", "maxDiffChars"]);
     assert.match(init.stdout, /评审者: 本机还没有 .*reviewers\.json/);
     assert.match(init.stdout, /harness reviewer set <名称> --client claude --model <模型>/);
 

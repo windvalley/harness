@@ -8,7 +8,7 @@ import { observabilityRoot } from "./projects.mjs";
 const KNOWN_EVENTS = new Set([
   "attest", "confirm.approve", "escalate.answer", "escalate.open", "escalate.resolve", "golden", "merge", "merge.post_failed",
   "merge.push_failed", "merge.push_skipped", "merge.pushed", "obligation.close", "plan.amend", "plan.approve", "plan.review",
-  "policy.deny", "review", "review.preflight", "stop.block", "stop.error", "stop.unresolved", "submit.push", "submit.ready",
+  "policy.deny", "review", "review.preflight", "review.waive", "stop.block", "stop.error", "stop.unresolved", "submit.push", "submit.ready",
   "sync", "verify", "verify.targeted", "worktree.clean",
 ]);
 
@@ -19,7 +19,7 @@ const FIELDS = new Set([
   "rule", "tool", "client", "approvalKind", "commit", "acceptanceHash", "stages", "stage", "role", "passRate", "passed",
   "total", "skipped", "failedIds", "fastForward", "bootstrap", "mainRef", "remote", "from", "to", "gateFiles", "riskSignals",
   "riskObserved", "code", "exit", "current", "recovered", "pushed", "closed", "definitionFrom", "phase", "choice",
-  "trigger", "missing", "blocks", "removed", "pending", "hasPostMergeAcceptance", "hadAcceptance",
+  "trigger", "missing", "blocks", "removed", "pending", "hasPostMergeAcceptance", "hadAcceptance", "by", "rejectedRounds",
 ]);
 
 function clean(value) {

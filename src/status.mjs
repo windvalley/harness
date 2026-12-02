@@ -9,7 +9,8 @@ import { readAttestation } from "./verify/attestation.mjs";
 import { requiredEvidenceProblems } from "./verify/required.mjs";
 import { collectObligations, staleClosedObligations } from "./verify/obligation.mjs";
 import { landedIn } from "./lib/landed.mjs";
-import { REVIEW_KIND, reviewerSummary } from "./review/review.mjs";
+import { REVIEW_KIND, resolveReviewStall, reviewerSummary } from "./review/review.mjs";
+import { reviewWaiverState } from "./review/waiver.mjs";
 import { CONFIRM_KIND } from "./confirm/confirm.mjs";
 import { mergePushTarget, planMergeResult, reuseDecision, reviewStaleFiles } from "./merge/merge.mjs";
 import { mainWorktreeReadiness } from "./merge/main-worktree.mjs";
@@ -290,12 +291,27 @@ export function branchStatus({ cwd, branch }) {
   const review = readRecord(root, REVIEW_KIND, branchCommit);
   const blocking = review.ok ? (review.record.blocking ?? []) : [];
   const stale = review.ok ? reviewStaleFiles({ root, review: review.record, mainCommit, branchCommit }) : [];
+  const stall = review.ok ? resolveReviewStall(review.record, project.config.review ?? {}) : null;
+  const waiver = !review.ok || review.record.verdict === "approve"
+    ? { waiver: null, usable: false, reason: null }
+    : reviewWaiverState({ root, branch, branchCommit, mainCommit });
   if (!review.ok) {
     add("review", "fail", `缺少独立评审：${review.reason}。运行 harness review --branch ${branch}`);
     block("review_missing", "缺独立评审");
   } else if (review.record.verdict !== "approve" || blocking.length > 0) {
-    add("review", "fail", `评审结论 ${review.record.verdict}${blocking.length ? `，${blocking.length} 条阻断级发现` : ""}`);
-    block("review_rejected", "评审未通过");
+    const detail = `评审结论 ${review.record.verdict}${blocking.length ? `，${blocking.length} 条阻断级发现` : ""}`;
+    if (waiver.usable) {
+      add("review", "warn", `${detail}；已由人${waiver.waiver.by ? `（${waiver.waiver.by}）` : ""}豁免评审，连续 ${waiver.waiver.rejectedRounds} 轮未通过，可以交付`);
+    } else if (waiver.waiver) {
+      add("review", "fail", `${detail}；此前的人工豁免已失效：${waiver.reason}`);
+      block("review_waiver_stale", "评审豁免已失效");
+    } else if (stall?.stalled) {
+      add("review", "fail", `${detail}；同一分支已连续 ${stall.count} 轮评审未通过，停止自动重试：${humanExecutes(`harness review waive --branch ${branch} --yes`)}，或在对话里说明要换的修法`);
+      block("review_stalled", "评审连续拒绝，待用户决定");
+    } else {
+      add("review", "fail", detail);
+      block("review_rejected", "评审未通过");
+    }
   } else if (stale.length > 0) {
     add("review", "fail", `主分支在评审之后改了本分支也改过的文件（${stale.slice(0, 5).join("、")}${stale.length > 5 ? " 等" : ""}），在任务分支上 git merge ${mainRef} 后重新 verify、review`);
     block("review_stale", "评审之后主分支改了同一批文件");

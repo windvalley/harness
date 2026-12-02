@@ -21,6 +21,8 @@ function emptyBucket() {
     exploratoryReviews: 0,
     reviewPreflightBlocked: 0,
     reviewRejected: 0,
+    reviewWaivers: 0,
+    reviewWaivedRounds: 0,
     planAmendments: 0,
     planReapprovals: 0,
     policyDenials: 0,
@@ -83,6 +85,10 @@ export function computeMetrics(events, { sinceDays, now = Date.now() } = {}) {
           bucket.reviewCostUsd += event.costUsd ?? 0;
           if (Number.isFinite(event.costUsd)) bucket.reviewCostSamples += 1;
           else bucket.reviewCostMissing += 1;
+          break;
+        case "review.waive":
+          bucket.reviewWaivers += 1;
+          bucket.reviewWaivedRounds += event.rejectedRounds ?? 0;
           break;
         case "review.preflight":
           bucket.reviewPreflightBlocked += 1;
@@ -171,7 +177,7 @@ export function formatMetrics(result) {
     );
   }
   const t = result.total;
-  lines.push(`过程: 定向验证 ${t.targetedVerifyRuns}，探索性评审 ${t.exploratoryReviews}，预检阻塞 ${t.reviewPreflightBlocked}，契约修订 ${t.planAmendments}，重新授权 ${t.planReapprovals}，实际验证耗时 ${(t.verifyDurationMs / 1000).toFixed(1)} 秒`);
+  lines.push(`过程: 定向验证 ${t.targetedVerifyRuns}，探索性评审 ${t.exploratoryReviews}，预检阻塞 ${t.reviewPreflightBlocked}，评审豁免 ${t.reviewWaivers}(累计未通过轮数 ${t.reviewWaivedRounds})，契约修订 ${t.planAmendments}，重新授权 ${t.planReapprovals}，实际验证耗时 ${(t.verifyDurationMs / 1000).toFixed(1)} 秒`);
   lines.push(
     `合计: 本地合并 ${t.merges}，PR/MR 提交 ${t.submits}，同步 ${t.syncs}，验证 ${t.verifyRuns} 次(复用检查 ${t.verifyReused} 项)，评审拒绝率 ${pct(t.reviewRejectRate)}，` +
       `策略拦截 ${t.policyDenials}，上报 ${t.escalationsOpened}(已答复 ${t.escalationsAnswered})，` +
