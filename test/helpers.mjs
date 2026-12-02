@@ -147,6 +147,9 @@ function buildRepo({ files, project, install, trustCodex }) {
   git(root, "config", "user.name", "tester");
   git(root, "config", "user.email", "tester@example.com");
   git(root, "config", "commit.gpgsign", "false");
+  // 临时仓库不承载要长期保存的数据，跳过 fsync 可以明显缩短提交与检出。
+  git(root, "config", "core.fsync", "none");
+  git(root, "config", "core.fsyncMethod", "batch");
 
   const defaults = {
     ".harness/config.json": CONFIG,
