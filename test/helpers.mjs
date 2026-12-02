@@ -1,4 +1,5 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -121,31 +122,25 @@ const VERIFY = {
   fullSuiteTriggers: { doc: "", paths: [] },
 };
 
-/** 建一个带 harness 配置的临时仓库，并把当前源码发布进隔离的版本目录。 */
-export function makeRepo({ files = {}, project = {}, install = true, trustCodex = true } = {}) {
+/**
+ * 建一个带 harness 配置的临时仓库，并把当前源码发布进隔离的版本目录。
+ * 默认参数走模板克隆：同一测试进程里第一次仍完整生成，之后复制一份并改写目录路径。
+ * 带自定义文件、配置或信任设置时按原流程逐项生成，避免模板里的默认内容混进用例。
+ */
+export function makeRepo(options = {}) {
+  const { files = {}, project = {}, install = true, trustCodex = true } = options;
+  const isDefault = Object.keys(options).every((key) => ["files", "project", "install", "trustCodex"].includes(key)) &&
+    Object.keys(files).length === 0 && Object.keys(project).length === 0 &&
+    install === true && trustCodex === true;
+  if (isDefault) return cloneTemplate();
+  return buildRepo({ files, project, install, trustCodex });
+}
+
+function buildRepo({ files, project, install, trustCodex }) {
   const base = mkdtempSync(join(tmpdir(), "harness-test-"));
   const root = join(base, "repo");
   mkdirSync(root);
-  const env = {
-    HARNESS_DATA_DIR: join(base, "data"),
-    HARNESS_KEY_DIR: join(base, "key"),
-    HARNESS_STORE: join(base, "store"),
-    HARNESS_CACHE_DIR: join(base, "cache"),
-    HARNESS_OBSERVABILITY_DIR: join(base, "observability"),
-    // 夹具自带 Codex 用户目录，避免读到本机真实配置，也便于模拟“已信任钩子”。
-    CODEX_HOME: join(base, "codex-home"),
-    // 同理隔离 DeepSeek Harness 的 profile 目录。
-    DSH_HOME: join(base, "dsh-home"),
-    // 本机评审者文件指向夹具自己的路径，避免读到开发机上真实的 ~/.config/harness/reviewers.json。
-    HARNESS_REVIEWERS_FILE: join(base, "reviewers.json"),
-    // 测试可能跑在 Claude Code 会话里，继承来的会话编号会让评审去读真实的会话记录；默认当作没有会话。
-    CLAUDE_CODE_SESSION_ID: "",
-    // 开发机可能把 opus、sonnet 等别名映射到别的具体模型，会改变“是否同模型”的判断，夹具里一律清空。
-    ANTHROPIC_DEFAULT_OPUS_MODEL: "",
-    ANTHROPIC_DEFAULT_SONNET_MODEL: "",
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: "",
-    ANTHROPIC_DEFAULT_FABLE_MODEL: "",
-  };
+  const env = baseEnv(base);
 
   REPO_ENV.set(root, env);
   git(root, "init", "-q", "-b", "main");
@@ -184,6 +179,103 @@ export function makeRepo({ files = {}, project = {}, install = true, trustCodex 
     }
   }
 
+  return repoApi(base, env, root);
+}
+
+/** 首次调用时生成一份完整夹具作为模板；之后的默认夹具直接复制它。 */
+function cloneTemplate() {
+  const template = templateBase();
+  const base = mkdtempSync(join(tmpdir(), "harness-test-"));
+  // cpSync 会把私有目录的权限放宽成可遍历，先复制再按模板恢复目录权限。
+  cpSync(template, base, { recursive: true, verbatimSymlinks: true });
+  copyDirectoryModes(template, base);
+  rewritePath(template, base);
+  refreshProjectId(base);
+  const root = join(base, "repo");
+  const env = baseEnv(base);
+  REPO_ENV.set(root, env);
+  return repoApi(base, env, root);
+}
+
+let templateDir = null;
+
+function templateBase() {
+  if (templateDir === null) {
+    templateDir = dirname(buildRepo({ files: {}, project: {}, install: true, trustCodex: true }).root);
+    // 模板不跟随单个夹具清理，进程结束时统一删掉，避免在临时目录里留下整份仓库。
+    process.once("exit", () => {
+      try {
+        rmSync(templateDir, { recursive: true, force: true });
+      } catch {
+        // 清理失败不影响测试结果。
+      }
+    });
+  }
+  return templateDir;
+}
+
+function copyDirectoryModes(source, target) {
+  const stat = lstatSync(source);
+  if (!stat.isDirectory()) return;
+  // cpSync 按 755 建目录，这里把模板里的 700（密钥、版本库、安装状态）改回来。
+  if ((stat.mode & 0o777) !== (lstatSync(target).mode & 0o777)) chmodSync(target, stat.mode & 0o7777);
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    if (entry.isDirectory()) copyDirectoryModes(join(source, entry.name), join(target, entry.name));
+  }
+}
+
+/** 模板里的绝对路径都指向模板目录，复制后逐份改写成新目录；夹具只有少量小文件，不会扫到源码。 */
+function rewritePath(template, base) {
+  const real = realpathSync(template);
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".git") continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && lstatSync(path).size < 4_000_000) {
+        let text = readFileSync(path, "utf8");
+        if (!text.includes(template) && !text.includes(real)) continue;
+        text = text.split(template).join(base).split(real).join(realpathSync(base));
+        writeFileSync(path, text);
+      }
+    }
+  };
+  walk(base);
+}
+
+/** 每个夹具的项目登记换成新的项目 ID，和各自独立安装时一致。 */
+function refreshProjectId(base) {
+  const file = join(base, "observability", "projects.json");
+  if (!existsSync(file)) return;
+  const registry = JSON.parse(readFileSync(file, "utf8"));
+  for (const project of registry.projects ?? []) project.projectId = randomUUID();
+  writeFileSync(file, `${JSON.stringify(registry, null, 2)}\n`);
+}
+
+function baseEnv(base) {
+  return {
+    HARNESS_DATA_DIR: join(base, "data"),
+    HARNESS_KEY_DIR: join(base, "key"),
+    HARNESS_STORE: join(base, "store"),
+    HARNESS_CACHE_DIR: join(base, "cache"),
+    HARNESS_OBSERVABILITY_DIR: join(base, "observability"),
+    // 夹具自带 Codex 用户目录，避免读到本机真实配置，也便于模拟“已信任钩子”。
+    CODEX_HOME: join(base, "codex-home"),
+    // 同理隔离 DeepSeek Harness 的 profile 目录。
+    DSH_HOME: join(base, "dsh-home"),
+    // 本机评审者文件指向夹具自己的路径，避免读到开发机上真实的 ~/.config/harness/reviewers.json。
+    HARNESS_REVIEWERS_FILE: join(base, "reviewers.json"),
+    // 测试可能跑在 Claude Code 会话里，继承来的会话编号会让评审去读真实的会话记录；默认当作没有会话。
+    CLAUDE_CODE_SESSION_ID: "",
+    // 开发机可能把 opus、sonnet 等别名映射到别的具体模型，会改变“是否同模型”的判断，夹具里一律清空。
+    ANTHROPIC_DEFAULT_OPUS_MODEL: "",
+    ANTHROPIC_DEFAULT_SONNET_MODEL: "",
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: "",
+    ANTHROPIC_DEFAULT_FABLE_MODEL: "",
+  };
+}
+
+function repoApi(base, env, root) {
   return {
     root,
     env,
