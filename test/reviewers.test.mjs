@@ -369,6 +369,22 @@ describe("评审者的环境与参数", () => {
     assert.ok(!review.stdout.includes(KEY) && !review.stderr.includes(KEY));
   });
 
+  test("评审者自带端点时，清掉宿主托管登录变量，评审者用自己的端点和 key", () => {
+    const repo = setup();
+    const { name } = readyBranch(repo);
+    const claude = fakeClaudes(repo);
+    // Claude Code 桌面端会给子进程注入宿主托管登录态，保留时 claude 会忽略评审者自己的端点与 key。
+    repo.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = "1";
+    repo.env.CLAUDE_CODE_HOST_AUTH_ENV_VAR = "ANTHROPIC_AUTH_TOKEN";
+    writeReviewers(repo, { reviewers: [FLASH] });
+
+    const review = repo.cli("review", "--branch", name);
+    assert.equal(review.status, 0, review.stderr);
+    const [call] = claude.calls();
+    assert.ok(!("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" in call.env), "托管登录开关必须清掉");
+    assert.ok(!("CLAUDE_CODE_HOST_AUTH_ENV_VAR" in call.env), "宿主登录变量名必须清掉");
+  });
+
   test("没有指定端点的评审者继承当前环境，不生成评审者 settings", () => {
     const repo = setup();
     const { name, oid } = readyBranch(repo);
