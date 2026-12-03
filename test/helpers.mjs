@@ -190,7 +190,15 @@ function cloneTemplate() {
   const template = templateBase();
   const base = mkdtempSync(join(tmpdir(), "harness-test-"));
   // cpSync 会把私有目录的权限放宽成可遍历，先复制再按模板恢复目录权限。
-  cpSync(template, base, { recursive: true, verbatimSymlinks: true });
+  // CI 上偶发 cpSync 复制 `.git/objects` 报 ENOENT（本机与容器多轮并发都未复现）；
+  // 重试一次，先清掉半份副本，只有 ENOENT 重试，其他错误和重试仍失败都照常抛出。
+  try {
+    cpSync(template, base, { recursive: true, verbatimSymlinks: true });
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    for (const entry of readdirSync(base)) rmSync(join(base, entry), { recursive: true, force: true });
+    cpSync(template, base, { recursive: true, verbatimSymlinks: true });
+  }
   copyDirectoryModes(template, base);
   rewritePath(template, base);
   refreshProjectId(base);
