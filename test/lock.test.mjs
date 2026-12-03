@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -80,31 +80,49 @@ describe("合并锁", () => {
 
   test("多个进程同时抢失效的锁，同一时刻只有一个拿到", async () => {
     writeFileSync(lockFile(), `${await deadPid()}\n`);
+    // 子进程各自就绪后再统一放行；拿到锁的进程等其余进程都有结论后才释放。
+    // CI 上 Node 冷启动差异可达数百毫秒，若按固定时刻对齐并固定持有时间，
+    // 启动慢的进程会在别人释放之后才到，合法地拿到锁，测出来的是调度差异而不是互斥。
+    const barrier = join(dir, "go");
     const script = `
+      const { existsSync, readdirSync, writeFileSync } = await import("node:fs");
+      const { join } = await import("node:path");
       const { acquireLock } = await import(${JSON.stringify(MERGE_MODULE)});
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      await wait(Number(process.argv[1]) - Date.now());
+      const reportFile = join(process.env.LOCK_RESULTS, "result-" + process.env.LOCK_INDEX);
+      const results = () => readdirSync(process.env.LOCK_RESULTS).filter((name) => name.startsWith("result-"));
+      writeFileSync(process.env.LOCK_READY, "");
+      while (!existsSync(process.env.LOCK_BARRIER)) await wait(5);
       try {
         const release = acquireLock(process.env.HARNESS_DATA_DIR);
-        console.log("got " + Date.now());
-        await wait(300);
+        writeFileSync(reportFile, "got");
+        const deadline = Date.now() + 5000;
+        while (results().length < 8 && Date.now() < deadline) await wait(5);
         release();
       } catch (error) {
-        console.log("refused " + error.code);
+        writeFileSync(reportFile, "refused " + error.code);
       }
     `;
-    const start = Date.now() + 800;
-    const runs = Array.from({ length: 8 }, () =>
+    const resultsDir = join(dir, "results");
+    mkdirSync(resultsDir);
+    const runs = Array.from({ length: 8 }, (_, index) =>
       new Promise((resolve) => {
-        let out = "";
-        const child = spawn(process.execPath, ["--input-type=module", "-e", script, String(start)], { env: { ...process.env, HARNESS_DATA_DIR: dir } });
-        child.stdout.on("data", (chunk) => (out += chunk));
-        child.on("exit", () => resolve(out.trim()));
+        const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+          env: { ...process.env, HARNESS_DATA_DIR: dir, LOCK_RESULTS: resultsDir, LOCK_READY: join(dir, `ready-${index}`), LOCK_INDEX: String(index), LOCK_BARRIER: barrier },
+        });
+        child.on("exit", resolve);
       }),
     );
-    const results = await Promise.all(runs);
-    const got = results.filter((line) => line.startsWith("got"));
-    assert.equal(got.length, 1, `只能有一个进程拿到锁: ${results.join(" | ")}`);
-    assert.ok(results.filter((line) => line !== got[0]).every((line) => line === "refused merge_locked"), results.join(" | "));
+    const deadline = Date.now() + 10_000;
+    while (!Array.from({ length: 8 }, (_, index) => existsSync(join(dir, `ready-${index}`))).every(Boolean)) {
+      assert.ok(Date.now() < deadline, "子进程未能全部就绪");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    writeFileSync(barrier, "");
+    await Promise.all(runs);
+    const outcomes = readdirSync(resultsDir).sort().map((name) => readFileSync(join(resultsDir, name), "utf8"));
+    const got = outcomes.filter((line) => line.startsWith("got"));
+    assert.equal(got.length, 1, `只能有一个进程拿到锁: ${outcomes.join(" | ")}`);
+    assert.ok(outcomes.filter((line) => !line.startsWith("got")).every((line) => line === "refused merge_locked"), outcomes.join(" | "));
   });
 });
