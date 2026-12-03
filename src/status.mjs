@@ -1,15 +1,17 @@
 import { acceptancePath, deliveryAt, deliverySettings, gatePaths, loadGateProject, mainBranch } from "./lib/config.mjs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { matchAny } from "./lib/glob.mjs";
 import { changedPaths, gitOk, isAncestor, mainWorktreeRoot, refExists, showBlob } from "./lib/git.mjs";
 import { redact } from "./lib/redact.mjs";
 import { agentAfterConsent, humanExecutes } from "./lib/next-step.mjs";
-import { readRecord } from "./lib/store.mjs";
+import { readRecord, dataDir } from "./lib/store.mjs";
 import { EVIDENCE_KIND } from "./verify/verify.mjs";
 import { readAttestation } from "./verify/attestation.mjs";
 import { requiredEvidenceProblems } from "./verify/required.mjs";
 import { collectObligations, staleClosedObligations } from "./verify/obligation.mjs";
 import { landedIn } from "./lib/landed.mjs";
-import { REVIEW_KIND, resolveReviewStall, reviewerSummary } from "./review/review.mjs";
+import { REVIEW_KIND, SAME_COMMIT_REJECT_LIMIT, resolveReviewStall, reviewerSummary } from "./review/review.mjs";
 import { reviewWaiverState } from "./review/waiver.mjs";
 import { CONFIRM_KIND } from "./confirm/confirm.mjs";
 import { mergePushTarget, planMergeResult, reuseDecision, reviewStaleFiles } from "./merge/merge.mjs";
@@ -43,6 +45,31 @@ function legacyClosedBy({ project, root }) {
 }
 
 const uniqueBy = (items, key) => [...new Map(items.map((item) => [key(item), item])).values()];
+
+/**
+ * 最近几轮评审的阻断发现数，按时间顺序用 → 连起来，帮人判断继续修还是豁免。
+ * 读不到历史（例如记录签名失效）时返回 null，不在状态里编造趋势。
+ */
+function blockingTrend(root, branch, current) {
+  let history;
+  try {
+    const dir = join(dataDir(root), "review-history");
+    if (!existsSync(dir)) return null;
+    history = readdirSync(dir)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => readRecord(root, "review-history", name.slice(0, -".json".length)))
+      .filter((found) => found.ok && found.record.branch === branch)
+      .map((found) => found.record)
+      .sort((a, b) => String(a.reviewedAt).localeCompare(String(b.reviewedAt)))
+      .slice(-5);
+  } catch {
+    return null;
+  }
+  if (history.length === 0) return null;
+  const counts = history.map((record) => (record.findings ?? []).filter((item) => item.status === "open").length);
+  if (counts.length === 1 && !current) return null;
+  return counts.join(" → ");
+}
 
 /** 属于多阶段方案的分支多显示一行方案进度；授权失效时提示需要用户重新授权，读取出错时只降级为一行提示。 */
 function stageStep({ root, branch, mainCommit, add }) {
@@ -300,13 +327,15 @@ export function branchStatus({ cwd, branch }) {
     block("review_missing", "缺独立评审");
   } else if (review.record.verdict !== "approve" || blocking.length > 0) {
     const detail = `评审结论 ${review.record.verdict}${blocking.length ? `，${blocking.length} 条阻断级发现` : ""}`;
+    const trend = blockingTrend(root, branch, review.record);
     if (waiver.usable) {
       add("review", "warn", `${detail}；已由人${waiver.waiver.by ? `（${waiver.waiver.by}）` : ""}豁免评审，连续 ${waiver.waiver.rejectedRounds} 轮未通过，可以交付`);
     } else if (waiver.waiver) {
       add("review", "fail", `${detail}；此前的人工豁免已失效：${waiver.reason}`);
       block("review_waiver_stale", "评审豁免已失效");
     } else if (stall?.stalled) {
-      add("review", "fail", `${detail}；同一分支已连续 ${stall.count} 轮评审未通过，停止自动重试：${humanExecutes(`harness review waive --branch ${branch} --yes`)}，或在对话里说明要换的修法`);
+      const fallbackNotice = stall.fallback ? `（review.consecutiveRejects 配置无效，按默认 ${stall.threshold} 轮处理）` : "";
+      add("review", "fail", `${detail}；同一分支已连续 ${stall.count} 轮评审未通过${stall.sameCommit >= SAME_COMMIT_REJECT_LIMIT ? `（同一提交已被拒 ${stall.sameCommit} 次）` : ""}${trend ? `，近几轮阻断数 ${trend}` : ""}${fallbackNotice}，停止自动重试：${humanExecutes(`harness review waive --branch ${branch} --yes`)}，或在对话里说明要换的修法`);
       block("review_stalled", "评审连续拒绝，待用户决定");
     } else {
       add("review", "fail", detail);

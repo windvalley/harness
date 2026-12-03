@@ -21,7 +21,7 @@ import { testEvidenceChecks, testEvidenceProblems, testEvidenceScope } from "./v
 import { MergeError, mergeTask } from "./merge/merge.mjs";
 import { submitTask } from "./delivery/submit.mjs";
 import { syncTask } from "./delivery/sync.mjs";
-import { describePlan, planReviewers, projectReviewConfig, projectReviewerNote, reviewBranch, reviewerLines } from "./review/review.mjs";
+import { SAME_COMMIT_REJECT_LIMIT, describePlan, planReviewers, projectReviewConfig, projectReviewerNote, reviewBranch, reviewerLines } from "./review/review.mjs";
 import { reviewerCommand } from "./review/reviewers-cmd.mjs";
 import { loadLocalReviewers, reviewersFile } from "./review/reviewers.mjs";
 import { approveConfirm, confirmSummary, formatSummary } from "./confirm/confirm.mjs";
@@ -573,7 +573,7 @@ async function cmdReviewWaive(argv) {
     try {
       const { stall } = reviewWaiver({ cwd: process.cwd(), branch });
       print(`分支: ${branch}`);
-      print(`连续评审未通过: ${stall.count} 轮（阈值 ${stall.threshold}）`);
+      print(`连续评审未通过: ${stall.count} 轮（阈值 ${stall.threshold} 轮，或同一提交被拒 ${SAME_COMMIT_REJECT_LIMIT} 次；当前提交已被拒 ${stall.sameCommit} 次）`);
       print("豁免后本次交付不再要求独立评审通过；证据、门禁确认与其他门禁照常生效，记录写进账本供事后审计。");
       print(`\n以上为只读摘要。Agent 只展示摘要，对话同意不能代替人工豁免。\n${humanExecutes(`harness review waive --branch ${branch} --yes`)}`);
       return 0;

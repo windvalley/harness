@@ -1173,7 +1173,9 @@ pnpm e2e --grep login > /tmp/e2e-login.md 2>&1 \
 - 评审前必须有通过的验证证据。
 - 同一提交已有正式评审记录时直接复用，不重复调用评审者；需要复核上一次结论时加 `--fresh` 强制重评。
 - 证据摘要会写明验证跑在哪个提交上、完成时间与本次评审的提交是否一致，评审据此核对“分支级 verify”这类验收条目。
-- 同一分支连续 `review.consecutiveRejects`（默认 5）轮评审未通过、且每轮都是新提交时，`status` 显示 `review_stalled`，收尾检查不再催着再评一轮，由人决定继续修还是豁免评审交付。
+- 同一分支连续 `review.consecutiveRejects`（默认 6）轮评审未通过、且每轮都是新提交，或同一提交被拒达到 3 次时，`status` 显示 `review_stalled`，收尾检查不再催着再评一轮，由人决定继续修还是豁免评审交付；状态里附最近几轮的阻断数趋势。
+  反复 `--fresh` 重评同一份被拒的提交只累计“同一提交被拒次数”，不推进连续轮次，避免用重评绕开阈值。
+  `review.consecutiveRejects` 写错时回退默认值并在状态里注明，评审与 `status` 不因此报错。
   豁免命令是 `harness review waive --branch <分支> --yes`，只由人在自己的终端执行，`gate-self` 预设会拦下 Agent 的执行；豁免按提交绑定，之后有新提交或主分支前进都要重新决定，记录写进账本。
 - diff 上限默认 300000 字符，由主分支的 `review.maxDiffChars` 决定；不超过上限时仍用原来的单次评审（必要时将整文件删除只列路径和行数）。
 - 超出上限且删除折叠仍放不下时，自动在**同一个任务分支**执行多批独立评审：使用未经截断的原始 diff，按文件优先、超大文件按行边界分段；每批 diff 不超过上限的 72%，每段的源字符区间必须机械验证无重叠、无遗漏。
@@ -1706,7 +1708,7 @@ node "$harness_source/bin/harness.mjs" install --recover --abandon   # 不改项
 | `merge.forbidMessagePatterns` | 旧字段，不再生成 | 同上 |
 | `merge.subjectPrefix` | `"Merge: "` | 三方合并时生成的合并提交的标题前缀 |
 | `merge.postMergeCommand` | `null` | 合并后在主 Worktree 执行的命令数组；失败时 `merge` 退出码为 3 |
-| `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端”；`consecutiveRejects` 默认 `5`，同一分支连续多少轮未通过后停止自动重试、交给人决定 |
+| `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端”；`consecutiveRejects` 默认 `6`，同一分支连续多少轮未通过后停止自动重试、交给人决定；写错时回退默认值 |
 | `intent.mode` | `checklist` | 验收清单：`checklist` 有则核对，`required` 没有不能合并，`off` 不提示 |
 | `intent.dir` | `acceptance` | 清单目录，位于 `.harness/` 下 |
 | `intent.plan.maxLines` | `500` | 直接实施的代码改动上限，按新增加删除的行数算 |
