@@ -2,7 +2,7 @@ import { userInfo } from "node:os";
 import { gitOk } from "../lib/git.mjs";
 import { appendLedger, readRecord, writeRecord } from "../lib/store.mjs";
 import { loadGateProject, mainBranch } from "../lib/config.mjs";
-import { REVIEW_KIND, resolveReviewStall } from "./review.mjs";
+import { REVIEW_KIND, SAME_COMMIT_REJECT_LIMIT, resolveReviewStall } from "./review.mjs";
 
 export const REVIEW_WAIVER_KIND = "review-waiver";
 
@@ -22,7 +22,7 @@ export function reviewWaiver({ cwd, branch }) {
   const stall = resolveReviewStall(reject.record, project.config.review ?? {});
   if (!stall.stalled) {
     throw new Error(
-      `同一分支只连续 ${stall.count} 轮评审未通过，还没到 ${stall.threshold} 轮，先继续修复或让用户决定是否豁免；达到阈值后才能记录豁免。`,
+      `同一分支只连续 ${stall.count} 轮评审未通过（阈值 ${stall.threshold} 轮，或同一提交被拒 ${SAME_COMMIT_REJECT_LIMIT} 次），先继续修复或让用户决定是否豁免；达到阈值后才能记录豁免。`,
     );
   }
   return { root, branchCommit, branch, mainRef, stall, reject: reject.record };

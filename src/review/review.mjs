@@ -19,7 +19,9 @@ export const REVIEW_KIND = "review";
 // diff 上限可以在 review.maxDiffChars 里调整；提交说明与文件统计各自另有上限，不挤占 diff 的额度。
 export const DEFAULT_MAX_DIFF_CHARS = 300_000;
 // 连续拒绝到第几轮交给用户决定：轮次按"每轮都是新提交"累计，同一提交重复评审不重复计数。
-export const DEFAULT_CONSECUTIVE_REJECTS = 5;
+export const DEFAULT_CONSECUTIVE_REJECTS = 6;
+// 同一提交被拒到这个次数就停下：反复 --fresh 重评同一份提交不会推进任何一版代码。
+export const SAME_COMMIT_REJECT_LIMIT = 3;
 const MAX_COMMIT_CHARS = 20_000;
 const MAX_STAT_CHARS = 20_000;
 
@@ -677,7 +679,7 @@ export function maxDiffChars(config = {}) {
   return value;
 }
 
-/** 连续拒绝到几轮时交给用户决定，取 review.consecutiveRejects，没配置时用默认值。 */
+/** 连续拒绝到几轮时交给用户决定，取 review.consecutiveRejects，没配置时用默认值；写错时由调用方决定回退还是报错。 */
 export function rejectThreshold(config = {}) {
   const value = config.consecutiveRejects ?? DEFAULT_CONSECUTIVE_REJECTS;
   if (!Number.isSafeInteger(value) || value < 1) {
@@ -917,24 +919,35 @@ function previousFindingHistory(root, branch) {
 /**
  * 连续拒绝按轮次计数，不按发现指纹：每轮拒绝后重新评审时，替换掉的旧发现是否还是"同一个问题"由人判断，
  * 机械计数只回答"这个分支连续几轮没有通过、提交有没有确实变化"。
- * 通过一轮就把计数清零；同一提交重复评审不重复计数。
+ * 通过一轮就把计数清零；同一提交重复评审不增加 consecutiveRejects，但单独累计 sameCommitRejects，
+ * 否则反复 --fresh 重评同一份被拒的提交会永远到不了阈值，变成另一种停不下来的循环。
  */
 export function reviewProgress(previous, { rejected, branchCommit }) {
-  if (!rejected) return { consecutiveRejects: 0, consecutiveNoProgress: 0, lastRejectedCommit: null };
+  if (!rejected) return { consecutiveRejects: 0, sameCommitRejects: 0, lastRejectedCommit: null };
   const sameCommit = previous?.lastRejectedCommit === branchCommit;
-  const chain = sameCommit ? (previous?.consecutiveRejects ?? 1) : (previous?.consecutiveRejects ?? 0) + 1;
   return {
-    consecutiveRejects: chain,
-    consecutiveNoProgress: sameCommit ? (previous?.consecutiveNoProgress ?? 1) : chain,
+    consecutiveRejects: sameCommit ? (previous?.consecutiveRejects ?? 1) : (previous?.consecutiveRejects ?? 0) + 1,
+    sameCommitRejects: sameCommit ? (previous?.sameCommitRejects ?? 1) + 1 : 1,
     lastRejectedCommit: branchCommit,
   };
 }
 
-/** 连续拒绝达到 review.consecutiveRejects 时，由人决定继续修还是豁免评审交付，Agent 不再自动重跑。 */
+/**
+ * 连续拒绝达到 review.consecutiveRejects、或同一提交被拒达到 3 次时，由人决定继续修还是豁免评审交付，Agent 不再自动重跑。
+ * 阈值配置非法时回退默认值并如实报告，不能让只读的 status 因为一个写错的配置直接报错。
+ */
 export function resolveReviewStall(record, config = {}) {
-  const threshold = rejectThreshold(config);
-  const count = record?.consecutiveNoProgress ?? 0;
-  return { count, threshold, stalled: count >= threshold };
+  let threshold;
+  let fallback = false;
+  try {
+    threshold = rejectThreshold(config);
+  } catch {
+    threshold = DEFAULT_CONSECUTIVE_REJECTS;
+    fallback = true;
+  }
+  const count = record?.consecutiveRejects ?? 0;
+  const sameCommit = record?.sameCommitRejects ?? 0;
+  return { count, sameCommit, threshold, fallback, stalled: count >= threshold || sameCommit >= SAME_COMMIT_REJECT_LIMIT };
 }
 
 export async function reviewBranch({ cwd, branch, log = console.error, reviewer = runReviewer, exploratory = false, fresh = false }) {
@@ -1124,7 +1137,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   const previousByKey = new Map(previousFindings.map((item) => [item.findingKey, item]));
   // 连续拒绝到阈值时不再自动进入下一轮：由人决定继续修还是豁免评审交付，评审记录照常写入。
   if (stall?.stalled) {
-    log(`[review] 同一分支已连续 ${stall.count} 轮评审未通过（阈值 ${stall.threshold}），本轮结论仍然保留；是否继续修复或豁免评审交付由用户决定`);
+    log(`[review] 同一分支已连续 ${stall.count} 轮评审未通过（阈值 ${stall.threshold}）${stall.sameCommit >= SAME_COMMIT_REJECT_LIMIT ? `，同一提交已被拒 ${stall.sameCommit} 次` : ""}，本轮结论仍然保留；是否继续修复或豁免评审交付由用户决定`);
   }
   const currentFindings = structured.findings.map((item) => {
     const key = findingKey(item);

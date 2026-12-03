@@ -27,7 +27,7 @@ function defaultConfig({ mainBranch }) {
     review: {
       blockSeverities: ["high", "critical"],
       maxDiffChars: 300000,
-      consecutiveRejects: 5,
+      consecutiveRejects: 6,
     },
     // plan：任务分级的机械判定，plan-first 预设据此要求先有实施授权；exclude 里的文件不计入代码改动行数。
     intent: { mode: "checklist", dir: "acceptance", plan: planSettings({}) },
