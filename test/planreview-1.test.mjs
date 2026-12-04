@@ -28,6 +28,7 @@ const PLAN_FILES = {
 
 const HIGH = { severity: "high", category: "failure-path", ref: "docs/changes/a/plan.md", summary: "没写超时", scenario: "评审进程挂起时没有退出路径", suggestion: "补超时处理" };
 const LOW = { severity: "low", category: "other", ref: "docs/changes/a/spec.md", summary: "措辞含糊", scenario: "读者可能理解成两种含义" };
+const REDUNDANCY = { severity: "low", category: "redundancy", ref: "docs/changes/a/spec.md", summary: "重复说明", scenario: "删除该段后其他方案文件仍保留相同的行为与授权信息" };
 
 function setup(files = PLAN_FILES) {
   const repo = makeRepo();
@@ -78,7 +79,8 @@ describe("方案评审", () => {
   });
   test("parsePlanReview 只认完整的发现结构，没有 verdict 字段", () => {
     assert.ok(!("verdict" in PLAN_REVIEW_SCHEMA.properties));
-    assert.doesNotThrow(() => parsePlanReview({ findings: [HIGH, LOW] }));
+    assert.ok(PLAN_REVIEW_SCHEMA.properties.findings.items.properties.category.enum.includes("redundancy"));
+    assert.doesNotThrow(() => parsePlanReview({ findings: [HIGH, LOW, REDUNDANCY] }));
     assert.throws(() => parsePlanReview(null));
     assert.throws(() => parsePlanReview({}), /findings/);
     assert.throws(() => parsePlanReview({ findings: [{ ...HIGH, severity: "urgent" }] }), /severity/);
@@ -103,6 +105,7 @@ describe("方案评审", () => {
     const schema = JSON.parse(at("--json-schema"));
     assert.ok(schema.properties.findings && !schema.properties.verdict);
     assert.match(at("--system-prompt"), /方案/);
+    assert.match(at("--system-prompt"), /冗余/);
     assert.match(result.stderr, /读仓库/);
   });
   test("high 及以上逐条展示，其余只给数量，--all 才全部展示", () => {
