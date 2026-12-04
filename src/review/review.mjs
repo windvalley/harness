@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { acceptancePath, loadCurrentProject, loadGateProject, mainBranch } from "../lib/config.mjs";
-import { changedPaths, gitOk, run, showBlob } from "../lib/git.mjs";
+import { changedPaths, gitOk, run, runAsync, showBlob } from "../lib/git.mjs";
 import { landedIn } from "../lib/landed.mjs";
 import { appendLedger, existingDataDir, readRecord, writeRecord } from "../lib/store.mjs";
 import { approvalState, formatRevisionSummary, revisionSummary } from "../plan/plan.mjs";
@@ -19,6 +19,9 @@ import { assertRequiredEvidence } from "../verify/required.mjs";
 export const REVIEW_KIND = "review";
 // diff 上限可以在 review.maxDiffChars 里调整；提交说明与文件统计各自另有上限，不挤占 diff 的额度。
 export const DEFAULT_MAX_DIFF_CHARS = 300_000;
+// 分批局部评审同时启动的进程数上限：批次之间互不依赖，串行等待只会拖长拿到结论的时间。
+export const DEFAULT_CHUNK_CONCURRENCY = 4;
+const MAX_CHUNK_CONCURRENCY = 8;
 // 连续拒绝到第几轮交给用户决定：轮次按"每轮都是新提交"累计，同一提交重复评审不重复计数。
 export const DEFAULT_CONSECUTIVE_REJECTS = 6;
 // 同一提交被拒到这个次数就停下：反复 --fresh 重评同一份提交不会推进任何一版代码。
@@ -387,15 +390,15 @@ function prepareInvocation({ cwd, prompt, entry, profile, scratch, stream }) {
   return entry.client === "codex" ? codexInvocation(options) : commandInvocation(options);
 }
 
-function runEntry({ cwd, prompt, entry, profile = CODE_PROFILE, planProcess }) {
+async function runEntry({ cwd, prompt, entry, profile = CODE_PROFILE, planProcess }) {
   const scratch = entry.client !== "claude" || entry.baseUrl ? mkdtempSync(join(tmpdir(), "harness-review-")) : null;
   const cleanup = () => {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   };
   try {
     const { cmd, args, options, parse } = prepareInvocation({ cwd, prompt, entry, profile, scratch, stream: Boolean(planProcess) });
-    if (planProcess) return runPlanProcess(cmd, args, { ...options, ...planProcess, client: entry.client }).then(parse).finally(cleanup);
-    const result = run(cmd, args, { ...options, timeout: timeoutMs(entry) });
+    if (planProcess) return await runPlanProcess(cmd, args, { ...options, ...planProcess, client: entry.client }).then(parse).finally(cleanup);
+    const result = await runAsync(cmd, args, { ...options, timeout: timeoutMs(entry) });
     ensureNotTimedOut(result, entry);
     const outcome = parse(result);
     cleanup();
@@ -404,6 +407,32 @@ function runEntry({ cwd, prompt, entry, profile = CODE_PROFILE, planProcess }) {
     cleanup();
     throw error;
   }
+}
+
+/**
+ * 有上限的并发映射：结果顺序与输入一致；任一任务失败后不再启动新任务，等在跑的结束后抛出编号最小的那个错误。
+ * 批次评审用它把 N 次串行等待压到接近 1 次，同时避免同时起满所有进程。
+ */
+export async function mapLimit(items, limit, task) {
+  const results = new Array(items.length);
+  const failures = new Map();
+  let next = 0;
+  let stopped = false;
+  const worker = async () => {
+    while (!stopped) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await task(items[index], index);
+      } catch (error) {
+        failures.set(index, error);
+        stopped = true;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failures.size > 0) throw failures.get(Math.min(...failures.keys()));
+  return results;
 }
 
 // 没有本机文件时按项目里的旧字段运行，只有一个评审者，行为和以前一致。
@@ -480,7 +509,7 @@ function endpointOf(entry) {
   };
 }
 
-export function runReviewer({ cwd, prompt, config = {}, log = () => {}, plan = planReviewers(config), profile = CODE_PROFILE }) {
+export async function runReviewer({ cwd, prompt, config = {}, log = () => {}, plan = planReviewers(config), profile = CODE_PROFILE }) {
   log(`[review] 评审者（${plan.source === "local" ? `本机文件 ${plan.file}` : "项目配置"}）: ${describePlan(plan)}`);
   const attempts = [];
   for (const entry of plan.candidates) {
@@ -491,7 +520,7 @@ export function runReviewer({ cwd, prompt, config = {}, log = () => {}, plan = p
     }
     const started = Date.now();
     try {
-      const outcome = runEntry({ cwd, prompt, entry, profile });
+      const outcome = await runEntry({ cwd, prompt, entry, profile });
       // 给出结论（通过或拒绝）就停；输出不符合结构按失败处理，换下一个。
       const structured = profile.parse(outcome.structured);
       attempts.push({ name: entry.name, outcome: "done" });
@@ -687,6 +716,15 @@ export function rejectThreshold(config = {}) {
     throw new Error(`review.consecutiveRejects 必须是正整数，当前是 ${JSON.stringify(value)}`);
   }
   return value;
+}
+
+/** 分批局部评审同时启动几个进程，取 review.chunkConcurrency，没配置时用默认值；超过上限按上限处理。 */
+export function chunkConcurrency(config = {}) {
+  const value = config.chunkConcurrency ?? DEFAULT_CHUNK_CONCURRENCY;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`review.chunkConcurrency 必须是正整数，当前是 ${JSON.stringify(value)}`);
+  }
+  return Math.min(value, MAX_CHUNK_CONCURRENCY);
 }
 
 /** 按顶层目录把改动分组，给出每组的大小，便于把一次大改拆成几次可评审的提交。 */
@@ -1073,31 +1111,32 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   let chunked;
   if (!chunkPlan) {
     const prompt = buildPrompt({ acceptance, evidence: evidenceText, commits: commits.text, stats, diff: diffText, branch });
-    outcome = reviewer({ cwd: root, prompt, config, log });
+    outcome = await reviewer({ cwd: root, prompt, config, log });
   } else {
     const coverage = assertChunkCoverage(chunkPlan,
       gitOk(root, ["diff", "--no-color", "-U8", baseCommit, branchCommit]));
     // 仅依赖 diff 与主分支评审上限：付费局部评审开始前必须先验证全局材料装得下。
     const globalExcerpt = integrationDiff(chunkPlan, Math.min(80_000, Math.floor(limit * 0.35)));
-    log(`[review] diff 超限，自动分为 ${chunkPlan.chunks.length} 批（每批最多 ${chunkPlan.budget} 字符）并追加全局集成评审`);
-    const results = [];
-    for (const chunk of chunkPlan.chunks) {
+    const concurrency = Math.min(chunkConcurrency(config), chunkPlan.chunks.length);
+    log(`[review] diff 超限，自动分为 ${chunkPlan.chunks.length} 批（每批最多 ${chunkPlan.budget} 字符），最多 ${concurrency} 批并发评审，结束后追加全局集成评审`);
+    // 批次之间互不依赖，只有全局集成评审要等全部批次；并发跑把总等待从 N 倍压到接近 1 倍。
+    const results = await mapLimit(chunkPlan.chunks, concurrency, async (chunk) => {
       log(`[review] 局部评审 ${chunk.index + 1}/${chunkPlan.chunks.length}，${chunk.chars} 字符`);
       const prompt = buildPrompt({
         acceptance, evidence: evidenceText, commits: commits.text, stats,
         diff: `# 批次 ${chunk.index + 1}/${chunkPlan.chunks.length}，仅包含部分原始 diff，禁止判断整体验收完成\n${chunk.text}`,
         branch,
       });
-      const result = reviewer({ cwd: root, prompt, config, log, profile: CHUNK_PROFILE });
+      const result = await reviewer({ cwd: root, prompt, config, log, profile: CHUNK_PROFILE });
       parseVerdict(result.structured);
       const localBlocking = blockingFindings(result.structured.findings, blockSeverities);
-      results.push({
+      return {
         index: chunk.index, status: "complete", chars: chunk.chars, fragments: chunk.segments.length,
         // 与单次评审一致：只使用项目配置的阻断级别，不采用模型的原始 reject。
         verdict: localBlocking.length ? "reject" : "approve",
         structured: result.structured, reviewer: result.reviewer, costUsd: result.costUsd,
-      });
-    }
+      };
+    });
 
     const localSummary = results.map((item) => [
       `## 第 ${item.index + 1} 批，${item.chars} 字符，局部结论 ${item.verdict}`,
@@ -1114,7 +1153,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
       branch,
     });
     log("[review] 局部覆盖 100%，执行全局集成与验收评审");
-    const global = reviewer({ cwd: root, prompt: globalPrompt, config, log, profile: INTEGRATION_PROFILE });
+    const global = await reviewer({ cwd: root, prompt: globalPrompt, config, log, profile: INTEGRATION_PROFILE });
     parseVerdict(global.structured);
     outcome = {
       ...global,
@@ -1344,7 +1383,7 @@ export function reviewerLines(record) {
  * 用一个极小的材料实际跑一次指定评审者，确认客户端、端点、key、模型和结构化输出都能用。
  * 不写任何记录。结论是通过还是拒绝无所谓，能解析出结构化结果才算可用。
  */
-export function probeReviewer(entry, { has = commandExists, overrideBin = process.env.HARNESS_REVIEWER_BIN, secrets = [] } = {}) {
+export async function probeReviewer(entry, { has = commandExists, overrideBin = process.env.HARNESS_REVIEWER_BIN, secrets = [] } = {}) {
   const candidate = localCandidate(entry, { has, overrideBin });
   if (candidate.skip) throw new Error(candidate.skip);
   const prompt = buildPrompt({
@@ -1358,7 +1397,7 @@ export function probeReviewer(entry, { has = commandExists, overrideBin = proces
   const cwd = mkdtempSync(join(tmpdir(), "harness-probe-"));
   const started = Date.now();
   try {
-    const outcome = runEntry({ cwd, prompt, entry: candidate });
+    const outcome = await runEntry({ cwd, prompt, entry: candidate });
     parseVerdict(outcome.structured);
     return { models: outcome.models, costUsd: outcome.costUsd, durationMs: Date.now() - started };
   } catch (error) {

@@ -159,7 +159,7 @@ function prefer({ file, print, args }) {
   return 0;
 }
 
-function test({ file, print, args }) {
+async function test({ file, print, args }) {
   const [name] = args;
   if (!name) throw new Error(`需要给出要测试的评审者名称\n${USAGE}`);
   const local = loadLocalReviewers({ file });
@@ -167,7 +167,7 @@ function test({ file, print, args }) {
   if (!entry) throw new Error(`本机文件里没有评审者 ${name}，harness reviewer list 可以查看`);
   print(`测试评审者 ${name}（${describe(entry)}），会产生少量费用……`);
   try {
-    const result = probeReviewer(entry, { secrets: local.reviewers.map((item) => item.apiKey).filter(Boolean) });
+    const result = await probeReviewer(entry, { secrets: local.reviewers.map((item) => item.apiKey).filter(Boolean) });
     print(`可用。耗时 ${(result.durationMs / 1000).toFixed(1)} 秒${result.models.length ? `，实际模型 ${result.models.join("、")}` : ""}${result.costUsd != null ? `，客户端估算花费 ${result.costUsd} 美元（第三方端点的花费以平台账单为准）` : ""}`);
     return 0;
   } catch (error) {

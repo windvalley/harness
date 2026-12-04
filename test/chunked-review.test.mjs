@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test, afterEach } from "node:test";
 import { planChunkedDiff, assertChunkCoverage, integrationDiff, chunkedRecordProblem } from "../src/review/chunks.mjs";
-import { reviewBranch } from "../src/review/review.mjs";
+import { DEFAULT_CHUNK_CONCURRENCY, chunkConcurrency, mapLimit, reviewBranch } from "../src/review/review.mjs";
 import { APPROVE, CONFIG, makeRepo, readReviewRecord, writeReview } from "./helpers.mjs";
 
 let repos = [];
@@ -139,11 +139,22 @@ describe("自动分批评审与完整门禁", () => {
     const oid = repo.branch("task/fail", bigFiles());
     assert.equal(repo.cli("verify", "--branch", "task/fail").status, 0);
     let calls = 0;
-    const reviewer = () => { if (++calls === 2) throw new Error("预算耗尽");
-      return { structured: APPROVE, costUsd: 0.1 }; };
+    let active = 0;
+    let peak = 0;
+    const reviewer = async () => {
+      const mine = (calls += 1);
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((done) => setTimeout(done, 20));
+      active -= 1;
+      if (mine === 2) throw new Error("预算耗尽");
+      return { structured: APPROVE, costUsd: 0.1 };
+    };
     await assert.rejects(withRepoEnv(repo, () =>
       reviewBranch({ cwd: repo.root, branch: "task/fail", reviewer, log: () => {} })), /预算耗尽/);
-    assert.equal(calls, 2);
+    // 失败后不再启动新批次：已经并发启动的最多一轮，之后不再有调用。
+    assert.ok(calls >= 2 && calls <= DEFAULT_CHUNK_CONCURRENCY, `实际调用 ${calls} 次`);
+    assert.ok(peak > 1, "批次应并发启动");
     assert.throws(() => readReviewRecord(repo, oid), /ENOENT/);
   });
 
@@ -216,5 +227,67 @@ describe("自动分批评审与完整门禁", () => {
     const outcome = repo.cli("merge", "--branch", "task/legacy", "--dry-run");
     assert.notEqual(outcome.status, 0);
     assert.match(outcome.stderr + outcome.stdout, /分批评审缺少可信|review_blocked/);
+  });
+});
+
+describe("分批并发调度", () => {
+  test("并发上限取 review.chunkConcurrency，没配置时用默认值，超过上限时按上限处理", () => {
+    assert.equal(chunkConcurrency({}), DEFAULT_CHUNK_CONCURRENCY);
+    assert.equal(chunkConcurrency({ chunkConcurrency: 2 }), 2);
+    assert.equal(chunkConcurrency({ chunkConcurrency: 100 }), 8);
+    for (const bad of [0, -1, 1.5, "4", true]) {
+      assert.throws(() => chunkConcurrency({ chunkConcurrency: bad }), /review\.chunkConcurrency 必须是正整数/);
+    }
+  });
+
+  test("mapLimit 保持输入顺序、限制同时运行的数量，失败后不再启动新任务", async () => {
+    let active = 0;
+    let peak = 0;
+    const out = await mapLimit([1, 2, 3, 4, 5], 2, async (value) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((done) => setTimeout(done, 10));
+      active -= 1;
+      return value * 10;
+    });
+    assert.deepEqual(out, [10, 20, 30, 40, 50]);
+    assert.equal(peak, 2);
+
+    let started = 0;
+    await assert.rejects(mapLimit([1, 2, 3, 4, 5], 2, async (value) => {
+      started += 1;
+      await new Promise((done) => setTimeout(done, 5));
+      if (value === 1) throw new Error(`失败 ${value}`);
+      return value;
+    }), /失败 1/);
+    assert.ok(started <= 3, `失败后不再启动新任务，实际启动 ${started} 个`);
+  });
+
+  test("多批局部评审并发启动，全局评审只在全部批次之后执行一次", async () => {
+    const repo = setup();
+    repo.branch("task/parallel", bigFiles());
+    assert.equal(repo.cli("verify", "--branch", "task/parallel").status, 0);
+    let active = 0;
+    let peak = 0;
+    const order = [];
+    const reviewer = async ({ prompt }) => {
+      const global = prompt.includes("全部批次评审发现和跨模块线索");
+      active += 1;
+      peak = Math.max(peak, active);
+      order.push(global ? "global" : "chunk");
+      await new Promise((done) => setTimeout(done, 20));
+      active -= 1;
+      return { structured: APPROVE, costUsd: 0.1, backend: "command",
+        reviewer: { name: "test-reviewer", client: "command" }, attempts: [] };
+    };
+    const record = await withRepoEnv(repo, () =>
+      reviewBranch({ cwd: repo.root, branch: "task/parallel", reviewer, log: () => {} }));
+    assert.equal(record.verdict, "approve");
+    assert.ok(record.chunked.chunks.length >= 2);
+    assert.ok(peak > 1, `分批应并发执行，实际峰值 ${peak}`);
+    assert.equal(order.at(-1), "global");
+    assert.equal(order.filter((item) => item === "global").length, 1);
+    assert.deepEqual(record.chunked.chunks.map((chunk) => chunk.index), record.chunked.chunks.map((_, index) => index));
+    assert.equal(chunkedRecordProblem(record), null);
   });
 });

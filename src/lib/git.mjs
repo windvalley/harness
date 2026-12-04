@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -20,6 +20,53 @@ export function run(cmd, args, options = {}) {
 
 export function git(cwd, args, options = {}) {
   return run("git", args, { cwd, ...options });
+}
+
+/**
+ * run 的异步版本：长任务（例如评审进程）用它可以并发执行，自己不阻塞事件循环。
+ * 返回结构与 run 相同；超时按 timeout 终止并标记 ETIMEDOUT，输出超过上限时按 ENOBUFS 处理。
+ */
+export function runAsync(cmd, args, options = {}) {
+  const { timeout, maxBuffer = 256 * 1024 * 1024, input, ...rest } = options;
+  return new Promise((resolvePromise) => {
+    const child = spawn(cmd, args, { ...rest, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let bytes = 0;
+    let error;
+    let timer;
+    const stop = (failure) => {
+      error ??= failure;
+      child.kill("SIGKILL");
+    };
+    const collect = (text, chunk) => {
+      bytes += chunk.length;
+      if (bytes > maxBuffer) {
+        stop(Object.assign(new Error(`输出超过 ${maxBuffer} 字节上限`), { code: "ENOBUFS" }));
+        return text;
+      }
+      return text + chunk.toString();
+    };
+    child.stdout.on("data", (chunk) => {
+      stdout = collect(stdout, chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr = collect(stderr, chunk);
+    });
+    // 子进程提前退出时写 stdin 会报 EPIPE，这不是调用方需要处理的错误。
+    child.stdin.on("error", () => {});
+    child.on("error", (failure) => {
+      error ??= failure;
+    });
+    if (timeout) {
+      timer = setTimeout(() => stop(Object.assign(new Error(`命令超过 ${timeout}ms 没有结束`), { code: "ETIMEDOUT" })), timeout);
+    }
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolvePromise({ status: status ?? (error ? 127 : 1), stdout, stderr, error });
+    });
+    child.stdin.end(input === undefined ? undefined : String(input), "utf8");
+  });
 }
 
 export function gitOk(cwd, args, options = {}) {

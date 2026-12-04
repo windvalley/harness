@@ -78,7 +78,7 @@
    `review --exploratory` 可做早期探索性评审，写入独立的 `review-exploratory` 记录，不要求正式证据，也不能用于交付。
    `review --json` 与 `status --json` 给长任务续接提供结构化结果，包括预检状态、拒绝原因、阻塞项和下一步。
    正式评审的 `rejectionReasons` 区分阻断发现、需求 partial/unmet/unknown 等原因；历史发现无法可靠匹配时标 `pending_recheck`，不自动当成已修复。
-   diff 超过单次上限时 harness 自动在同一分支执行完整覆盖的分批代码评审及全局集成评审；不让用户为了容量拆 Git 任务分支，也不自行调高门禁。某批评审失败或全局评审失败时按拒绝原因继续闭环，不能截断后合并。
+   diff 超过单次上限时 harness 自动在同一分支执行完整覆盖的分批代码评审及全局集成评审；不让用户为了容量拆 Git 任务分支，也不自行调高门禁。各批按下 `review.chunkConcurrency`（默认 4）并发执行，某批评审失败或全局评审失败时按拒绝原因继续闭环，不能截断后合并。
    有 high 或 critical 级别的发现会被拒绝。
    同一分支连续 `review.consecutiveRejects`（默认 6）轮评审未通过、每轮都是新提交，或同一提交被拒达到 3 次时，停止自动修复与重评：`status` 显示 `review_stalled`。
    即使随后又有尚无有效正式评审的新提交，仍保持停滞，收尾检查也不因缺验证或评审催促 Agent 继续这条分支。

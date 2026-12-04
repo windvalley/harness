@@ -5,7 +5,7 @@ import { deliverySettings, loadCurrentProject, mainBranch, trustedMainRef } from
 import { commonDir, git, isLinkedWorktree, mainWorktreeRoot, repoRoot } from "../lib/git.mjs";
 import { keyStatus } from "../lib/store.mjs";
 import { mainWorktreeReadiness } from "../merge/main-worktree.mjs";
-import { commandExists, describePlan, maxDiffChars, planReviewers, resolveBackend } from "../review/review.mjs";
+import { chunkConcurrency, commandExists, describePlan, maxDiffChars, planReviewers, resolveBackend } from "../review/review.mjs";
 import { loadLocalReviewers } from "../review/reviewers.mjs";
 import { resolvePolicy } from "../policy/resolve.mjs";
 import { findCommitRule, isStructuredRule, legacyConfigFields, resolveCommitRule, unknownRuleFields } from "../policy/commit-message.mjs";
@@ -401,6 +401,7 @@ export function doctor({ cwd = process.cwd(), checkRemote = false } = {}) {
       try {
         const reviewConfig = project.config.review ?? {};
         maxDiffChars(reviewConfig);
+        chunkConcurrency(reviewConfig);
         const local = loadLocalReviewers();
         if (local) {
           // 本机评审者文件存在时以它为准，项目里的旧字段不再起作用。
