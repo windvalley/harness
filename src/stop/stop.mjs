@@ -8,6 +8,7 @@ import { appendLedger } from "../lib/store.mjs";
 import { listEscalations } from "../escalate/escalate.mjs";
 import { approvalRecord, approvalState, planSettings } from "../plan/plan.mjs";
 import { formatProgress, nextStageStep, stageProgress } from "../plan/stages.mjs";
+import { describeReviewStall, stalledReviewGuidance } from "../review/review.mjs";
 import { branchStatus } from "../status.mjs";
 import { bindingProblem, escalationBinding } from "../escalate/binding.mjs";
 import { readSession, saveSession } from "./session.mjs";
@@ -175,6 +176,14 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
     }
     return stageOwed({ project, root, branch, status, sessionBranches, owed });
   }
+  // 评审已停滞时，即使新提交还缺验证，也先交给人决定，不再催 Agent 自动修复或重评。
+  if (status.reviewStall) {
+    const { branchCommit, reviewStall: stall } = status;
+    return { branch, human: `${branch}：${describeReviewStall(stall)}；Agent 先说明评审卡住的验收条目与已尝试的修法；${stalledReviewGuidance({ branch, branchCommit, stall })}` };
+  }
+  if (status.codes.includes("review_waiver_stale")) {
+    return { branch, human: `${branch}：独立评审的人工豁免已经失效，需要你决定继续修复还是在核对实际集成结果后重新豁免；选择重新豁免时，Agent 先运行 harness review waive --branch ${branch}，只在预览成功后展示人工确认命令` };
+  }
   const pending = AGENT_STEPS.filter((code) => status.codes.includes(code));
   if (pending.length > 0) {
     const result = owed(`还差 ${status.blockers.join("、")}`, nextStep(pending[0], status));
@@ -187,10 +196,6 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
   // 授权材料改过要人在交付前确认：实施已经完成的部分不受影响，提醒用户处理这项确认。
   if (status.codes.includes("plan_reconfirm")) {
     return { branch, human: `${branch}：核心授权契约或验收清单在授权后改过，交付前需要你确认新内容；Agent 先运行 harness approve --branch ${branch} 展示差异，再按预览给出的命令在你的终端确认` };
-  }
-  // 连续拒绝到阈值后由人决定：再改一版、换修法，还是豁免评审直接交付；Agent 不再自动重跑评审。
-  if (status.codes.includes("review_stalled") || status.codes.includes("review_waiver_stale")) {
-    return { branch, human: `${branch}：独立评审已连续多轮未通过或在豁免后失效，需要你决定继续修复还是豁免评审交付；Agent 先说明评审卡住的验收条目与已尝试的修法，再按你的决定执行` };
   }
   // 剩下的都要人来做（门禁改动确认、主 Worktree 不洁净），交给 Agent 的汇报说明。
   if (status.blockers.length > 0) return null;

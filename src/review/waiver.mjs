@@ -2,7 +2,7 @@ import { userInfo } from "node:os";
 import { gitOk } from "../lib/git.mjs";
 import { appendLedger, readRecord, writeRecord } from "../lib/store.mjs";
 import { loadGateProject, mainBranch } from "../lib/config.mjs";
-import { REVIEW_KIND, SAME_COMMIT_REJECT_LIMIT, resolveReviewStall } from "./review.mjs";
+import { REVIEW_KIND, SAME_COMMIT_REJECT_LIMIT, branchReviewStall, describeReviewStall, resolveReviewStall, stalledReviewGuidance } from "./review.mjs";
 
 export const REVIEW_WAIVER_KIND = "review-waiver";
 
@@ -17,12 +17,17 @@ export function reviewWaiver({ cwd, branch }) {
   const mainRef = mainBranch(project);
   const branchCommit = gitOk(root, ["rev-parse", "--verify", `${branch}^{commit}`]);
   const reject = readRecord(root, REVIEW_KIND, branchCommit);
-  if (!reject.ok) throw new Error(`提交 ${branchCommit.slice(0, 10)} 没有评审记录，不需要也不能豁免评审。先运行 harness review --branch ${branch}`);
+  const config = project.config.review ?? {};
+  if (!reject.ok) {
+    const stall = branchReviewStall({ root, branch, mainRef, config, review: reject });
+    if (stall) throw new Error(`${describeReviewStall(stall)}；${stalledReviewGuidance({ branch, branchCommit, stall })}（${reject.reason}）`);
+    throw new Error(`当前提交 ${branchCommit.slice(0, 10)} 缺少有效正式评审，不能豁免：${reject.reason}。先运行 harness verify --branch ${branch}，再运行 harness review --branch ${branch}`);
+  }
   if (reject.record.verdict === "approve") throw new Error(`提交 ${branchCommit.slice(0, 10)} 的评审已通过，不需要豁免。`);
-  const stall = resolveReviewStall(reject.record, project.config.review ?? {});
+  const stall = resolveReviewStall(reject.record, config);
   if (!stall.stalled) {
     throw new Error(
-      `同一分支只连续 ${stall.count} 轮评审未通过（阈值 ${stall.threshold} 轮，或同一提交被拒 ${SAME_COMMIT_REJECT_LIMIT} 次），先继续修复或让用户决定是否豁免；达到阈值后才能记录豁免。`,
+      `同一分支只连续 ${stall.count} 轮评审未通过（阈值 ${stall.threshold} 轮，或同一提交被拒 ${SAME_COMMIT_REJECT_LIMIT} 次），尚未达到豁免阈值。继续修复并重新验证、评审。`,
     );
   }
   return { root, branchCommit, branch, mainRef, stall, reject: reject.record };

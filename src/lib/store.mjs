@@ -201,7 +201,7 @@ const RERUN = {
   evidence: "harness verify --branch <分支>",
   "verify-targeted": "harness verify --check <检查ID>",
   review: "harness review --branch <分支>",
-  "review-waiver": humanExecutes("harness review waive --branch <分支> --yes"),
+  "review-waiver": "先运行 harness review waive --branch <分支>，预览成功后由人在自己的终端确认",
   "review-exploratory": "harness review --branch <分支> --exploratory",
   "review-history": "harness review --branch <分支>",
   confirm: "harness confirm --branch <分支> --yes",
