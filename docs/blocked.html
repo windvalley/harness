@@ -20,7 +20,7 @@
 
 <script src="assets/docs.js?v=acdbbf2b96" defer></script>
 </head>
-<body data-page="blocked" data-index="d1f5211b09">
+<body data-page="blocked" data-index="4145991dee">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -89,7 +89,7 @@
       <thead><tr><th>提示</th><th>处理</th></tr></thead>
       <tbody>
         <tr><td><code>bad_commit_message</code></td><td>分支上有提交不符合提交信息规范；<code>harness status</code> 会列出具体提交与条目，在任务分支改写后再重新 verify、review</td></tr>
-        <tr><td><code>review_missing</code> / <code>review_blocked</code></td><td>运行 <code>harness review</code>；被拒时按发现修复，提交后重新 verify、review</td></tr>
+        <tr><td><code>review_missing</code> / <code>review_blocked</code></td><td>先看 <code>harness status</code> 是否已有评审停滞；未停滞时补评或按发现修复，提交后重新 verify、review</td></tr>
         <tr><td><code>gate_change_unconfirmed</code></td><td>Agent 展示 <code>harness confirm --branch &lt;分支&gt;</code> 摘要；由人在自己的终端执行 <code>.harness/bin/harness confirm --branch &lt;分支&gt; --yes</code>，再告诉 Agent 继续</td></tr>
         <tr><td><code>plan_unapproved</code></td><td>大改动没有实施授权记录；补齐方案，你同意后由 Agent 照录原话运行 <code>harness approve</code></td></tr>
         <tr><td><code>plan_reconfirm</code></td><td>已授权，但核心契约或验收清单在授权后改过；实施照常继续，交付前 Agent 展示差异，由你在自己的终端按预览命令加 <code>--confirm-contract</code> 确认最终内容</td></tr>
@@ -100,7 +100,8 @@
         <tr><td><code>platform_missing</code>、<code>platform_failed</code></td><td>临时故障按 <code>status</code> 的提示接续。缺少平台命令、登录或权限时交给人。</td></tr>
         <tr><td><code>push_rejected</code>、<code>request_changed</code></td><td>接续时远端任务分支已变化或原 PR/MR 消失，由人核对当前状态。</td></tr>
         <tr><td><code>review_stale</code></td><td>主分支在评审之后改了本分支也改过的文件；在任务分支上 <code>git merge main</code> 并提交，再重新验证与评审</td></tr>
-        <tr><td><code>review_stalled</code></td><td>同一分支连续多轮评审未通过，自动重试已停止；Agent 说明卡住的验收条目与已尝试的修法，由你决定继续修，或在终端执行 <code>harness review waive --branch &lt;分支&gt; --yes</code> 豁免评审后交付</td></tr>
+        <tr><td><code>review_stalled</code></td><td>同一分支连续多轮评审未通过，停止自动修复与重评，即使又有未评审的新提交也先等你决定。当前提交没有有效正式评审时不能豁免；你明确同意继续修复或补评后，Agent 先验证，再用 <code>harness review --branch &lt;分支&gt; --fresh</code> 正式评审并重新核对资格。选择豁免时，Agent 先运行 <code>harness review waive --branch &lt;分支&gt;</code> 预览，成功后由你在终端按摘要中的确认命令执行；其他门禁仍然生效</td></tr>
+        <tr><td><code>review_waiver_stale</code></td><td>主分支前进导致之前的人工豁免失效；核对实际集成结果，再决定继续修复还是重新预览并确认豁免</td></tr>
         <tr><td>验证结果 <code>incomplete</code></td><td>先看每项 <code>reasonCode</code> 与 <code>blockedBy</code>，补齐依赖或修正必验路径映射后重跑受影响检查</td></tr>
         <tr><td>主 Worktree 切离主分支、有已跟踪改动或有进行中的 Git 操作</td><td>Agent 先核对状态并保留已有改动，按项目规则准备主 Worktree；需要处置用户改动时先说明具体对象并取得授权</td></tr>
         <tr><td>主 Worktree 本机文件与目标 tree 路径冲突</td><td>核对列出的本机文件和目标路径；需要移动或处置用户文件时先取得授权，无关文件不用清理</td></tr>

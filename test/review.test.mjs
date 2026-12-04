@@ -724,7 +724,7 @@ describe("评审轮次收敛", () => {
     assert.equal(calls, 2, "--fresh 强制重新评审");
   });
 
-  test("连续拒绝按新提交计数到阈值，status 交给人决定并给出豁免命令", async () => {
+  test("连续拒绝按新提交计数到阈值，status 交给人决定并提示先预览豁免", async () => {
     const { reviewBranch, resolveReviewStall } = await import("../src/review/review.mjs");
     const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 2 } };
     const repo = setup({ project: { ".harness/config.json": config } });
@@ -752,7 +752,9 @@ describe("评审轮次收敛", () => {
     assert.equal(status.codes.includes("review_rejected"), false, "到阈值后不再当作普通拒绝");
     const step = status.steps.find((item) => item.id === "review");
     assert.match(step.detail, /连续 2 轮评审未通过/);
-    assert.match(step.detail, /harness review waive --branch task\/a --yes/);
+    assert.match(step.detail, /Agent 先运行 harness review waive --branch task\/a，/);
+    assert.doesNotMatch(step.detail, /waive.*--yes/);
+    assert.equal(status.reviewStall.canWaive, true);
   });
 
   test("同一提交反复 --fresh 重评时，连续轮次不叠加但单独计数，到上限后同样交给用户", async () => {

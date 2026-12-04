@@ -38,7 +38,7 @@ import { EVIDENCE_KIND, verify, verifyConfigDigest } from "../verify/verify.mjs"
 import { unresolvedStop } from "../stop/session.mjs";
 import { entryTouched, followUps } from "../install/followups.mjs";
 import { ensureHooksPath } from "../install/install.mjs";
-import { REVIEW_KIND, reviewerSummary } from "../review/review.mjs";
+import { REVIEW_KIND, branchReviewStall, describeReviewStall, stalledReviewGuidance, reviewerSummary } from "../review/review.mjs";
 import { reviewWaiverState } from "../review/waiver.mjs";
 import { chunkedRecordProblem } from "../review/chunks.mjs";
 import { approvalState, assessRisk, formatRevisionSummary, planEnforced, reapprovalGuidance, revisionSummary } from "../plan/plan.mjs";
@@ -503,10 +503,14 @@ export async function checkGates({ project, root, branch, log = console.error, l
             "review_waiver_stale",
           );
         } else {
+          const stall = branchReviewStall({ root, branch, mainRef, config: project.config.review ?? {}, review });
+          const guidance = stall
+            ? `${describeReviewStall(stall)}；${stalledReviewGuidance({ branch, branchCommit, stall })}`
+            : `${review.ok ? "修复后重新运行" : "运行"} harness review --branch ${branch}`;
           throw new MergeError(
             review.ok
-              ? `独立评审未通过：${chunkedRecordProblem(review.record) ?? review.record.verdict}，不能继续。修复后重新运行 harness review --branch ${branch}`
-              : `缺少对该分支的独立评审: ${review.reason}。运行 harness review --branch ${branch}`,
+              ? `独立评审未通过：${chunkedRecordProblem(review.record) ?? review.record.verdict}，不能继续。${guidance}`
+              : `缺少对该分支的独立评审: ${review.reason}。${guidance}`,
             review.ok ? "review_blocked" : "review_missing",
           );
         }

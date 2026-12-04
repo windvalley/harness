@@ -7,8 +7,8 @@
         <tr><td><code>init [--dry-run] [--take-over] [--force]</code></td><td>接入当前项目，<code>--dry-run</code> 只预览</td></tr>
         <tr><td><code>verify --branch &lt;分支&gt; [--plan] [--no-reuse]</code></td><td>验证并写签名证据；<code>--plan</code> 只列计划，<code>--no-reuse</code> 不复用已有结果</td></tr>
         <tr><td><code>attest --branch &lt;分支&gt; --check &lt;检查ID&gt; --command &lt;实际命令&gt; --report &lt;报告&gt;</code></td><td>登记已经成功的外部检查，供验证状态与独立评审使用</td></tr>
-        <tr><td><code>review --branch &lt;分支&gt; [--fresh]</code></td><td>独立评审；同一提交已有结果直接复用，<code>--fresh</code> 强制重评</td></tr>
-        <tr><td><code>review waive --branch &lt;分支&gt; [--yes]</code></td><td>连续多轮评审未通过时豁免评审；<code>--yes</code> 由人在自己的终端执行</td></tr>
+        <tr><td><code>review --branch &lt;分支&gt; [--fresh]</code></td><td>独立评审；同一提交已有结果直接复用，<code>--fresh</code> 强制重评，评审停滞时先等用户明确同意继续</td></tr>
+        <tr><td><code>review waive --branch &lt;分支&gt; [--yes]</code></td><td>预览当前提交是否达到豁免评审的条件；预览成功后由人在自己的终端执行 <code>--yes</code></td></tr>
         <tr><td><code>review-plan --branch &lt;分支&gt; [--all]</code></td><td>方案评审，只给建议；默认只展示 high 及以上的发现，<code>--all</code> 展示全部</td></tr>
         <tr><td><code>status [--branch &lt;分支&gt;]</code></td><td>只读汇总还差哪几步才能交付</td></tr>
         <tr><td><code>status --handoff [--branch &lt;分支&gt;]</code></td><td>从现有 Git、Worktree 与签名记录生成 Markdown 交接视图，不另写状态</td></tr>
