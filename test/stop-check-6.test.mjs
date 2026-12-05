@@ -76,7 +76,10 @@ describe("收尾检查", () => {
     assert.equal(record.context.branch, BRANCH);
     assert.equal(record.context.head, mainCommit);
     assert.ok(record.context.obligations.length > 0, JSON.stringify(record.context));
-    assert.equal(stop(repo, { active: true }), null, "可信主分支 SHA 与义务快照相同即可放行");
+    const waiting = stop(repo, { active: true });
+    assert.equal(waiting?.decision, undefined, "可信主分支 SHA 与义务快照相同即可放行");
+    assert.match(waiting?.systemMessage ?? "", /已上报合并后验收阻塞，等待人工答复/);
+    assert.equal(stop(repo, { active: true }), null);
     assert.equal(repo.cli("status", "--post-merge").status, 1, "上报没有关闭原验收义务");
   });
   test("删除分支后上报绑定验收义务，新增同 SHA 义务会使旧上报过期", () => {
@@ -103,7 +106,9 @@ describe("收尾检查", () => {
     }));
     assert.equal(opened.status, 0, opened.stderr);
     assert.equal(JSON.parse(opened.stdout).context.head, head);
-    assert.equal(stop(repo), null);
+    const waiting = stop(repo);
+    assert.equal(waiting?.decision, undefined);
+    assert.match(waiting?.systemMessage ?? "", /已上报合并后验收阻塞，等待人工答复/);
     const added = sh(repo.root, process.execPath, ["--input-type=module", "-e", `
       import { writeObligations } from ${JSON.stringify(join(new URL("..", import.meta.url).pathname, "src/verify/obligation.mjs"))};
       writeObligations({ root: process.cwd(), branch: "${BRANCH}", tip: "${head}", items: [{ id: "another", howToVerify: "运行另一项验收", when: ["src/**"] }] });

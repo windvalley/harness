@@ -130,8 +130,12 @@ async function stopReason(ctx, agent, signal) {
   if (found.reason || !found.dir) return null;
   const entry = join(found.dir, "src", "stop", "stop.mjs");
   if (!existsSync(entry)) return null;
-  const { stopCheck } = await import(pathToFileURL(entry).href);
+  const stopModule = await import(pathToFileURL(entry).href);
+  const { stopCheck } = stopModule;
   const outcome = stopCheck({ cwd: found.cwd, client: "dsh", session: sessionOf(agent) });
+  if (outcome.decision === "allow" && outcome.notice && typeof stopModule.afterStop === "function") {
+    await stopModule.afterStop(outcome, { cwd: found.cwd, client: "dsh", session: sessionOf(agent) });
+  }
   return outcome.decision === "block" ? outcome.reason : null;
 }
 

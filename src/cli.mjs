@@ -40,7 +40,8 @@ import { unconfiguredOptions } from "./install/optional.mjs";
 import { uninstall } from "./install/uninstall.mjs";
 import { branchStatus, formatObligations, formatStaleObligations, formatStatus, openPostMergeObligations } from "./status.mjs";
 import { branchHandoff, formatHandoff, redactHandoff } from "./handoff.mjs";
-import { stopCheck } from "./stop/stop.mjs";
+import { afterStop, stopCheck } from "./stop/stop.mjs";
+import { notifyBestEffort } from "./notify/notify.mjs";
 import { installAll, installLocal, installVersion, listVersions, pruneVersions, publishVersion, versionDir } from "./install/install.mjs";
 import { newerVersions, planVersionInstall } from "./install/version-store.mjs";
 import { formatSurvey } from "./install/survey.mjs";
@@ -490,24 +491,54 @@ function printPostMergeTodo(cwd) {
 }
 
 /** 本地主分支已经更新、后续步骤失败的错误码，退出码 3 提醒不要当成“没合并”重来。 */
-const MERGED_THEN_FAILED = new Set(["post_merge_failed", "push_rejected", "push_failed", "push_skipped"]);
+const MERGED_THEN_FAILED = new Map([
+  ["post_merge_failed", "合并后步骤失败，请核对本地主分支及后续验收"],
+  ["push_rejected", "远端拒绝推送，请核对远端状态"],
+  ["push_failed", "推送失败，请核对远端状态"],
+  ["push_skipped", "已跳过推送，请核对本地与远端主分支"],
+]);
 
 async function cmdMerge(argv) {
   const { values } = parseArgs({
     args: argv,
     options: { branch: { type: "string" }, "dry-run": { type: "boolean", default: false } },
   });
+  const cwd = process.cwd();
+  // 自动清理可能移除任务 Worktree，提前保留主 Worktree 作为合并后提示与通知的定位点。
+  let mainRoot = cwd;
   try {
-    const result = await mergeTask({ cwd: process.cwd(), branch: values.branch, dryRun: values["dry-run"] });
+    mainRoot = mainWorktreeRoot(cwd);
+  } catch {
+    // 定位不成功时由 mergeTask 按原流程报告问题。
+  }
+  try {
+    const result = await mergeTask({ cwd, branch: values.branch, dryRun: values["dry-run"] });
     print(JSON.stringify(result, null, 2));
     if (result.followUps?.length > 0) {
       process.stderr.write(`\n合并完成，还需要在客户端做:\n${result.followUps.map((note) => `  - ${note}`).join("\n")}\n`);
     }
-    if (!result.dryRun) printPostMergeTodo(process.cwd());
+    if (!result.dryRun) {
+      printPostMergeTodo(mainRoot);
+      const pushed = result.push?.pushed ? `，已推送 ${result.push.remote}` : "";
+      await notifyBestEffort({
+        cwd: mainRoot,
+        kind: "delivered",
+        branch: values.branch,
+        items: [`已合入本地 ${result.mainRef}（${result.newHead.slice(0, 10)}）${pushed}`],
+      });
+    }
     return 0;
   } catch (error) {
     if (error instanceof MergeError) {
       process.stderr.write(`合并被拒绝(${error.code}): ${error.message}\n`);
+      if (MERGED_THEN_FAILED.has(error.code)) {
+        await notifyBestEffort({
+          cwd: mainRoot,
+          kind: "failed",
+          branch: values.branch,
+          items: [`本地已合并，${MERGED_THEN_FAILED.get(error.code)}（${error.code}）`],
+        });
+      }
       return MERGED_THEN_FAILED.has(error.code) ? 3 : 1;
     }
     throw error;
@@ -528,6 +559,14 @@ async function cmdSubmit(argv) {
     print(JSON.stringify(result, null, 2));
     if (result.followUps?.length > 0) {
       process.stderr.write(`\n提交完成，还需要在客户端做:\n${result.followUps.map((note) => `  - ${note}`).join("\n")}\n`);
+    }
+    if (result.readyTransition) {
+      await notifyBestEffort({
+        cwd: process.cwd(),
+        kind: "delivered",
+        branch: result.branch,
+        items: [`PR/MR 已就绪${result.url ? `：${result.url}` : ""}，等待平台合并`],
+      });
     }
     return 0;
   } catch (error) {
@@ -822,7 +861,7 @@ function formatDenialText(result) {
     .join("\n");
 }
 
-function cmdHook(argv) {
+async function cmdHook(argv) {
   const { values } = parseArgs({ args: argv, options: { client: { type: "string" }, event: { type: "string", default: "pre-tool-use" } } });
   const adapter = ADAPTERS[values.client];
   if (!adapter) {
@@ -833,7 +872,7 @@ function cmdHook(argv) {
     process.stderr.write("generic 客户端只支持 pre-tool-use，不支持收尾检查\n");
     return 2;
   }
-  if (values.event === "stop") return cmdStopHook(adapter);
+  if (values.event === "stop") return await cmdStopHook(adapter);
   if (values.event !== "pre-tool-use") {
     process.stderr.write(`未知钩子事件: ${values.event}，可选 pre-tool-use 或 stop\n`);
     return 2;
@@ -870,7 +909,7 @@ function cmdHook(argv) {
  * Claude Code 与 Codex 的 Stop 事件输出 decision 为 block；Antigravity 由适配器转成 continue，并要求显式放行结果。
  * 收尾检查出错时放行并提示，不能因为门禁自己的问题把会话困住。
  */
-function cmdStopHook(adapter) {
+async function cmdStopHook(adapter) {
   const write = (output) => {
     const formatted = adapter.formatStop ? adapter.formatStop(output) : output;
     if (formatted) process.stdout.write(`${JSON.stringify(formatted)}\n`);
@@ -890,6 +929,7 @@ function cmdStopHook(adapter) {
     }
     const { cwd, session } = hookContext(adapter, payload);
     const outcome = stopCheck({ cwd, client: adapter.name, session });
+    await afterStop(outcome, { cwd, client: adapter.name, session });
     if (outcome.decision === "block") write({ decision: "block", reason: outcome.reason });
     else if (outcome.notice) notice(outcome.notice);
     else if (adapter.formatStop) write(null);
@@ -1630,7 +1670,7 @@ export async function main(argv) {
       case "githook":
         return cmdGithook(rest);
       case "hook":
-        return cmdHook(rest);
+        return await cmdHook(rest);
       case "check":
         return cmdCheck(rest);
       case "escalate":

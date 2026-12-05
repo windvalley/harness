@@ -2416,6 +2416,80 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 - 旧账本缺少 schema、事件 ID、项目 ID 或 harness 版本时仍可读取。
   无法可靠去重的旧事件、未知事件和解析问题会进入覆盖范围，单个项目失败不会阻断其他项目。
 
+## 门禁与交付通知
+
+通知是可选的本机功能，离开终端时也能通过 IM 了解哪个项目在等待人工处理，以及哪些任务已交付。
+同一用户的所有项目共用 `~/.config/harness/notify.json`，没有这个文件时静默禁用。
+使用者可以直接编辑配置文件，也可以在测试时用 `HARNESS_NOTIFY_FILE` 指定另一份文件。
+
+### 配置通道
+
+以下示例列出三种支持的通道，按实际使用情况保留所需通道，并换成自己的 HTTPS 地址。
+
+```json
+{
+  "version": 1,
+  "enabled": true,
+  "timeoutMs": 2000,
+  "channels": [
+    {
+      "name": "team",
+      "kind": "wecom",
+      "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"
+    },
+    {
+      "name": "lark",
+      "kind": "feishu",
+      "webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
+    },
+    {
+      "name": "custom",
+      "kind": "webhook",
+      "url": "https://example.com/hook"
+    }
+  ]
+}
+```
+
+- `version` 固定为 `1`，`channels` 至少包含一项，`name` 用于区分通道。
+- `wecom` 向企业微信群机器人发送 Markdown 消息，`feishu` 向飞书自定义机器人发送纯文本消息，二者使用 `webhook` 字段。
+- 通用 `webhook` 使用 `url` 字段，将 `title`、`text`、`kind`、`project`、`branch`、`session`、`at` 作为 JSON 对象 POST 给接收端。
+- 把 `enabled` 设为 `false` 可以关闭通知，省略时默认为开启。
+- `HARNESS_NOTIFY=off` 可以临时关闭当前进程的所有通知，也可以设置在客户端的运行环境中。
+- `timeoutMs` 默认 2000 毫秒，可在 1 到 2000 毫秒范围内缩短请求预算。
+
+机器人地址含有访问凭据，建议将配置文件权限设为 `600`，仅保存在本机并避免记录到日志或版本库。
+
+### 哪些时刻会发通知
+
+| 触发时刻 | `kind` | 内容 |
+| --- | --- | --- |
+| Stop 放行且有新的待人工提示 | `waiting` | 例如方案待实施授权、门禁改动待确认、有效上报待答复 |
+| 相同进展反复拦截，达到 `stop.idleBlocks` 后放行 | `stalled` | 尚未完成的欠项及待人工事项 |
+| `harness merge` 实际完成本地合并以及已配置的推送 | `delivered` | 主分支、提交短 SHA、推送结果 |
+| 主分支已经合并，但合并后步骤或推送失败 | `failed` | 明确本地已合并及需要处理的后续步骤 |
+| `harness submit` 首次确认当前提交及交付目标的 PR/MR 已就绪 | `delivered` | 请求地址和等待平台合并的状态 |
+
+Stop 通知在 Claude Code、Codex、DeepSeek Harness 和 Antigravity 的收尾检查入口接入。
+Agent 仍能自行继续的拦截决定不会触发通知，同一会话重复出现相同提示时使用原有的收尾状态抑制重复发送。
+同一次放行的多个分支合为一条消息，独立会话各自发送。
+远程交付已就绪后等待平台合并、重复提交同一已就绪目标，以及 `merge --dry-run` 均不触发通知。
+客户端异常退出而未执行 Stop 钩子时可能漏掉待人工提醒。
+
+### 失败处理与隐私
+
+配置错误会关闭通知并在 stderr 打印简短诊断。
+各通道并发发送，连接、响应读取和取消共用每个通道的超时预算，禁止 HTTP 重定向。
+单个通道失败或超时不影响其他通道、门禁放行或拦截结果及交付退出码。
+通知尽力而为，不自动重试、排队或落盘待发。
+Agent 应以实际门禁与交付输出为准，不能因通知失败重复执行交付命令或停止任务。
+
+消息限制为 800 字符，包含项目名、任务分支、会话标识、时间、事项摘要及适用的恢复提示。
+本机的文件路径、上报详情、代码、diff、报告原文和远端错误原文不属于通知内容。
+外发文本还会清洗可能的凭据、绝对路径及链接中的用户信息和查询参数。
+本机配置允许 Agent 编辑，意味着消息可能被发送到配置指定的任意 HTTPS 目的地。
+请只使用信任的通道。
+
 ## 命令速查
 
 运行 `harness help` 查看全部命令与参数，`harness <命令> --help`（或 `-h`、`harness help <命令>`）只看某个命令的用法，不会执行该命令。
