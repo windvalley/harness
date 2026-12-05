@@ -170,15 +170,18 @@ describe("只读账本与跨项目快照", () => {
     useEnv(first.env, { HARNESS_OBSERVABILITY_DIR: shared });
     registerProject(first.root);
     registerProject(second.root);
+    // CLI 按真实时钟统计，测试账本也应使用与该时钟相对的日期。
+    const now = Date.now();
+    const daysAgo = (days) => new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
     writeLedger(first, [
-      { at: "2026-10-01T00:00:00.000Z", event: "verify", tree: "same", status: "failed" },
-      { at: "2026-11-29T00:00:00.000Z", event: "verify", tree: "same", status: "passed", durationMs: 100 },
+      { at: daysAgo(60), event: "verify", tree: "same", status: "failed" },
+      { at: daysAgo(1), event: "verify", tree: "same", status: "passed", durationMs: 100 },
     ], true);
     writeLedger(second, [
-      { at: "2026-11-28T00:00:00.000Z", event: "verify", tree: "same", status: "passed", durationMs: 300 },
-      { at: "2026-11-28T01:00:00.000Z", event: "review", outcome: "completed", verdict: "reject" },
+      { at: daysAgo(2), event: "verify", tree: "same", status: "passed", durationMs: 300 },
+      { at: daysAgo(1.5), event: "review", outcome: "completed", verdict: "reject" },
     ], true);
-    const snapshot = buildSnapshot({ days: 7, now: Date.parse("2026-11-30T00:00:00.000Z"), includeHealth: false });
+    const snapshot = buildSnapshot({ days: 7, now, includeHealth: false });
     assert.equal(snapshot.projects.length, 2);
     assert.equal(snapshot.metrics.total.verifyRuns, 2);
     assert.equal(snapshot.metrics.total.verifyTrees, 1);
