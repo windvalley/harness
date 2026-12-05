@@ -276,6 +276,9 @@ function baseEnv(base) {
     DSH_HOME: join(base, "dsh-home"),
     // 本机评审者文件指向夹具自己的路径，避免读到开发机上真实的 ~/.config/harness/reviewers.json。
     HARNESS_REVIEWERS_FILE: join(base, "reviewers.json"),
+    // 通知配置同样按夹具隔离，禁止测试请求本机的真实机器人。
+    HARNESS_NOTIFY_FILE: join(base, "notify.json"),
+    HARNESS_NOTIFY: "",
     // 测试可能跑在 Claude Code 会话里，继承来的会话编号会让评审去读真实的会话记录；默认当作没有会话。
     CLAUDE_CODE_SESSION_ID: "",
     // 开发机可能把 opus、sonnet 等别名映射到别的具体模型，会改变“是否同模型”的判断，夹具里一律清空。

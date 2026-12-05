@@ -14,7 +14,8 @@ describe("收尾检查", () => {
     assert.equal(repo.cli("verify", "--branch", BRANCH).status, 0);
     writeReview(repo, git(repo.root, "rev-parse", BRANCH), "approve");
     assert.match(repo.cli("status", "--branch", BRANCH).stdout, /门禁改动待确认/);
-    assert.equal(stop(repo), null, "剩下的是人工确认，放行");
+    assert.match(stop(repo)?.systemMessage, /门禁改动待确认/, "剩下的是人工确认，放行并提示");
+    assert.equal(stop(repo), null, "相同人工事项不重复提示");
 
     const escalated = linkedTask(repo, "task/b");
     agentCommit(repo, escalated, { "src/b.js": "b\n" });
@@ -28,7 +29,8 @@ describe("收尾检查", () => {
       context: { branch: "task/b" },
     }));
     assert.equal(opened.status, 0, opened.stderr);
-    assert.equal(stop(repo, { active: true }), null, "已上报，放行");
+    assert.match(stop(repo, { active: true })?.systemMessage, /task\/b：已上报阻塞，等待人工答复/, "已上报，放行并提示");
+    assert.equal(stop(repo, { active: true }), null);
 
     agentCommit(repo, escalated, { "src/b2.js": "b2\n" });
     assert.equal(stop(repo, { active: true })?.decision, "block", "上报之后又提交了，旧上报不再算数");
@@ -56,7 +58,8 @@ describe("收尾检查", () => {
       options: [{ id: "a", summary: "等恢复" }, { id: "b", summary: "修复工具" }], defaultAction: "a", context: { branch: BRANCH },
     }));
     assert.equal(opened.status, 0, opened.stderr);
-    assert.equal(stop(repo), null, "对应原 SHA 的上报允许等待");
+    assert.match(stop(repo)?.systemMessage, /等待人工答复/, "对应原 SHA 的上报允许等待");
+    assert.equal(stop(repo), null);
     commitWith(dir, { ...repo.env, GIT_AUTHOR_DATE: earlier, GIT_COMMITTER_DATE: earlier }, "feat(demo): 后续提交\n\n- 增加另一文件\n- 保持旧时间", { "src/b.js": "b\n" });
     assert.equal(stop(repo)?.decision, "block", "新 SHA 必须重新核对，不比较 Git 时间");
   });
@@ -104,7 +107,8 @@ describe("收尾检查", () => {
       "docs/changes/login/contract.md": "## 目标与主要方案\n\n- 登录成功后进入首页\n",
       ".harness/acceptance/feat-login.md": "- 登录成功后进入首页\n",
     }, "docs(login): 交付方案\n\n- 验收清单\n- 实施方案");
-    assert.equal(stop(repo), null, "方案交出后停下等授权");
+    assert.match(stop(repo)?.systemMessage, /方案已交，等你同意实施/, "方案交出后停下等授权");
+    assert.equal(stop(repo), null);
 
     toolCall(repo, bashCall(`.harness/bin/harness approve --branch feat/login --yes --note "可以，开始实施"`));
     assert.equal(repo.cli("approve", "--branch", "feat/login", "--yes", "--note", "可以，开始实施").status, 0);

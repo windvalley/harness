@@ -228,6 +228,8 @@ function finishSubmit({ root, progress, mainRef, gates, checkLocal, log }) {
   try {
     checkLocal();
     const previous = readSubmit(root, progress);
+    // 同一提交和交付目标曾经就绪时，回读临时失败后续跑成功也无需再通知。
+    const wasReady = previous?.stage === "ready" || typeof previous?.lastReadyAt === "string";
     let stage = resumeStage(previous);
     let requestId = previous?.requestId ?? null;
     let awaitingRequest = previous?.awaitingRequest === true;
@@ -316,7 +318,7 @@ function finishSubmit({ root, progress, mainRef, gates, checkLocal, log }) {
       }
       const record = saveSubmit(root, progress, "ready", { url: request.url, requestId: request.id, requestHead: request.head });
       appendLedger(root, { event: "submit.ready", branch, taskId: `${branch}@${gates.review?.baseCommit ?? gates.baseCommit}`, head, url: request.url, pushed, riskObserved: gates.risk.observed });
-      return { record, pushed };
+      return { record, pushed, readyTransition: !wasReady };
     } catch (error) {
       const failure = submitFailure(error);
       if (!failure) throw error;
@@ -435,7 +437,7 @@ export async function submitTask({ cwd, branch, log = console.error }) {
     resultTree,
     mergedHead: newHead,
   };
-  const { record, pushed } = finishSubmit({ root, progress, mainRef, gates, checkLocal, log });
+  const { record, pushed, readyTransition } = finishSubmit({ root, progress, mainRef, gates, checkLocal, log });
   if (openedByBranch) log(`[submit] 本分支开启了远程交付（${describeDelivery(settings)}），确认记录已存在`);
   // 放在日志末尾：Agent 常用 tail 截取输出，开头那行评审者摘要会被截掉。
   if (gates.review) log(`[submit] 汇报时写一行代码评审的评审者: ${reviewerSummary(gates.review)}`);
@@ -447,6 +449,7 @@ export async function submitTask({ cwd, branch, log = console.error }) {
     baseRef: `${settings.remote}/${mainRef}`,
     resultTree,
     pushed,
+    readyTransition,
     url: record.url,
     provider: settings.provider,
     remote: settings.remote,

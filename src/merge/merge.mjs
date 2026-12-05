@@ -787,7 +787,7 @@ export async function mergeTask({ cwd, branch, dryRun = false, log = console.err
     if (dryRun) {
       checkMainTarget({ project, mainRoot, mainCommit, resultTree, label: "merge", log });
       log("[merge] dry-run: 全部门禁通过，未更新主分支");
-      return { dryRun: true, fastForward, newHead, resultTree, gateTouched, pushTarget: plannedTarget, postMergeChecks: gates.postMergeChecks };
+      return { dryRun: true, mainRef, fastForward, newHead, resultTree, gateTouched, pushTarget: plannedTarget, postMergeChecks: gates.postMergeChecks };
     }
 
     const latestMain = resolveCommit(root, mainRef);
@@ -844,7 +844,7 @@ export async function mergeTask({ cwd, branch, dryRun = false, log = console.err
     // 放在日志末尾：Agent 常用 tail 截取输出，开头那行评审者摘要会被截掉。
     if (gates.review) log(`[merge] 汇报时写一行代码评审的评审者: ${reviewerSummary(gates.review)}`);
 
-    return { dryRun: false, bootstrap, fastForward, newHead, resultTree, gateTouched, postMerge, postMergeChecks: gates.postMergeChecks, refresh, push, followUps: notes };
+    return { dryRun: false, mainRef, bootstrap, fastForward, newHead, resultTree, gateTouched, postMerge, postMergeChecks: gates.postMergeChecks, refresh, push, followUps: notes };
   } finally {
     release();
   }

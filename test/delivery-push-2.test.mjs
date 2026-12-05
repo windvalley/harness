@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG, commit, git, sh } from "./helpers.mjs";
+import { captureNotifications } from "./notify-shared.mjs";
 import { GITHUB, output, remoteCommit, remoteRef, setDelivery, setup, task, withRemote } from "./delivery-shared.mjs";
 describe("本地交付 delivery.push", () => {
   const PUSH = { mode: "local", remote: "origin", push: true };
@@ -27,6 +28,7 @@ describe("本地交付 delivery.push", () => {
     const repo = setup({ delivery: PUSH, config: { merge: { ...CONFIG.merge, postMergeCommand: ["node", "-e", race] } } });
     const remote = withRemote(repo);
     repo.env.RACE_REMOTE = remote;
+    const requests = captureNotifications(repo);
     task(repo);
     const rejected = repo.cli("merge", "--branch", "task/a");
     assert.equal(rejected.status, 3, rejected.stderr);
@@ -35,6 +37,9 @@ describe("本地交付 delivery.push", () => {
     assert.match(rejected.stderr, /git log origin\/main\.\.main/);
     assert.match(rejected.stderr, /HARNESS_MAIN_BYPASS=1 git reset --hard origin\/main/);
     assert.doesNotMatch(rejected.stderr, /先运行 harness sync 弄清差异/);
+    assert.equal(requests().length, 1);
+    assert.equal(requests()[0].kind, "failed");
+    assert.match(requests()[0].text, /本地已合并.*远端拒绝推送/);
 
     task(repo, "task/b", { "src/b.js": "b\n" });
     const before = mainHead(repo);
@@ -45,6 +50,7 @@ describe("本地交付 delivery.push", () => {
     assert.match(preflight.stderr, /git branch backup\/main-diverged main/);
     assert.doesNotMatch(preflight.stderr, /先运行 harness sync 把本地/);
     assert.equal(mainHead(repo), before);
+    assert.equal(requests().length, 1, "合并前拒绝不发交付通知");
 
     const synced = repo.cli("sync");
     assert.notEqual(synced.status, 0);

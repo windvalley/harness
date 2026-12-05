@@ -85,6 +85,10 @@ function escalatedAtBinding(branch, binding, escalations) {
   );
 }
 
+function humanResult(branch, text, summary) {
+  return { branch, human: text, ...(summary && { summary }) };
+}
+
 /** 任务 Worktree 里没有提交的改动（含未跟踪文件），按仓库相对路径列出。 */
 function dirtyPaths(path) {
   if (!path) return [];
@@ -131,58 +135,64 @@ function missingBranchOwed({ root, branch, status, escalations }) {
   const mainCommit = gitOk(root, ["rev-parse", "--verify", `${status.mainRef}^{commit}`]);
   const binding = escalationBinding(root, branch, mainCommit);
   const open = binding.pending;
-  if (open.length === 0 || escalatedAtBinding(branch, binding, escalations)) return null;
+  if (open.length === 0) return null;
+  if (escalatedAtBinding(branch, binding, escalations)) return humanResult(branch, "已上报合并后验收阻塞，等待人工答复");
   const item = open[0];
   return {
     branch,
     status,
     dirty: [],
     missing: `合并后验收待完成：${[...new Set(open.map((entry) => entry.checkId))].join("、")}`,
+    summary: "合并后验收待完成",
     next: `${item.howToVerify}；成功后运行 harness attest --branch ${branch} --check ${item.checkId} --command "<实际命令>" --report <报告>`,
   };
 }
 
-/** 判断一个分支还欠什么。返回 null 表示不需要 Agent 接着做：已交付、要等人，或者已经上报；要人处理的事返回 { human }。 */
+/** 判断一个分支还欠什么。返回 null 表示不需要 Agent 接着做；要人处理的事返回 { branch, human }。 */
 function owedBy({ project, root, branch, escalations, worktrees, sessionBranches }) {
   const status = branchStatus({ cwd: root, branch });
   if (status.codes.includes("branch_missing")) {
     // 合并后清理掉的阶段分支：先看合并后验收，再看所属方案的下一阶段。
     const pending = missingBranchOwed({ root, branch, status, escalations });
-    if (pending) return pending;
+    if (pending && !pending.human) return pending;
     const mainCommit = gitOk(root, ["rev-parse", "--verify", `${status.mainRef}^{commit}`]);
     const gone = { ...status, mainCommit };
-    return stageOwed({ project, root, branch, status: gone, sessionBranches, owed: (missing, next) => ({ branch, status: gone, dirty: [], missing, next }) });
+    return stageOwed({ project, root, branch, status: gone, sessionBranches, owed: (missing, next, summary) => ({ branch, status: gone, dirty: [], missing, next, summary }) }) ?? pending;
   }
   const worktree = worktrees.get(branch) ?? null;
   const dirty = dirtyPaths(worktree);
   // 方案交出后停下等用户同意实施，正是规则要求的；已经动了代码却从没授权时，同样要等用户。
   // 材料在授权后改过不算等用户起步：awaitingApproval 已把这种状态排除，实施可以继续。
-  if (status.codes.includes("plan_unapproved") || awaitingApproval({ root, branch, status, worktree, dirty })) return null;
+  if (status.codes.includes("plan_unapproved") || awaitingApproval({ root, branch, status, worktree, dirty })) {
+    return humanResult(branch, "方案已交，等你同意实施");
+  }
   const candidates = escalations.filter((item) => item.context?.branch === branch && item.context?.bindingStatus !== "unbound" && typeof item.context?.head === "string");
   if (candidates.length > 0) {
     const binding = escalationBinding(root, branch, status.mainCommit);
-    if (binding.head === status.branchCommit && escalatedAtBinding(branch, binding, candidates)) return null;
+    if (binding.head === status.branchCommit && escalatedAtBinding(branch, binding, candidates)) {
+      return humanResult(branch, "已上报阻塞，等待人工答复");
+    }
   }
-  const owed = (missing, next) => ({ branch, status, dirty, missing, next });
+  const owed = (missing, next, summary) => ({ branch, status, dirty, missing, next, ...(summary && { summary }) });
   // 分支已经在主分支里，但 Worktree 里还有没提交的改动：典型情况是新分支上改了文件就结束了。
   if (status.merged) {
     if (status.postMerge?.pending.length > 0) {
       const item = status.postMerge.pending[0];
-      return owed(`合并后验收待完成：${status.postMerge.pending.map((entry) => entry.id).join("、")}`, `${item.howToVerify}；成功后运行 harness attest --branch ${branch} --check ${item.id} --command "<实际命令>" --report <报告>`);
+      return owed(`合并后验收待完成：${status.postMerge.pending.map((entry) => entry.id).join("、")}`, `${item.howToVerify}；成功后运行 harness attest --branch ${branch} --check ${item.id} --command "<实际命令>" --report <报告>`, "合并后验收待完成");
     }
     if (dirty.length > 0) {
       const sample = dirty.slice(0, 3).join("、") + (dirty.length > 3 ? " 等" : "");
-      return owed(`任务 Worktree 里有 ${dirty.length} 个文件没有提交（${sample}）`, "属于本任务的提交后 harness verify、harness review 并交付，不属于的清理掉或在回复里说明");
+      return owed(`任务 Worktree 里有 ${dirty.length} 个文件没有提交（${sample}）`, "属于本任务的提交后 harness verify、harness review 并交付，不属于的清理掉或在回复里说明", `任务 Worktree 里有 ${dirty.length} 个文件没有提交`);
     }
     return stageOwed({ project, root, branch, status, sessionBranches, owed });
   }
   // 评审已停滞时，即使新提交还缺验证，也先交给人决定，不再催 Agent 自动修复或重评。
   if (status.reviewStall) {
     const { branchCommit, reviewStall: stall } = status;
-    return { branch, human: `${branch}：${describeReviewStall(stall)}；Agent 先说明评审卡住的验收条目与已尝试的修法；${stalledReviewGuidance({ branch, branchCommit, stall })}` };
+    return humanResult(branch, `${describeReviewStall(stall)}；Agent 先说明评审卡住的验收条目与已尝试的修法；${stalledReviewGuidance({ branch, branchCommit, stall })}`);
   }
   if (status.codes.includes("review_waiver_stale")) {
-    return { branch, human: `${branch}：独立评审的人工豁免已经失效，需要你决定继续修复还是在核对实际集成结果后重新豁免；选择重新豁免时，Agent 先运行 harness review waive --branch ${branch}，只在预览成功后展示人工确认命令` };
+    return humanResult(branch, `独立评审的人工豁免已经失效，需要你决定继续修复还是在核对实际集成结果后重新豁免；选择重新豁免时，Agent 先运行 harness review waive --branch ${branch}，只在预览成功后展示人工确认命令`);
   }
   const pending = AGENT_STEPS.filter((code) => status.codes.includes(code));
   if (pending.length > 0) {
@@ -192,13 +202,15 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
     return result;
   }
   const continuation = status.submitted?.current ? status.submitted.continuation : null;
-  if (continuation?.human) return { branch, human: `${branch}：${continuation.next}` };
+  if (continuation?.human) return humanResult(branch, continuation.next, `${continuation.summary}，待人工处理远端提交问题`);
   // 授权材料改过要人在交付前确认：实施已经完成的部分不受影响，提醒用户处理这项确认。
   if (status.codes.includes("plan_reconfirm")) {
-    return { branch, human: `${branch}：核心授权契约或验收清单在授权后改过，交付前需要你确认新内容；Agent 先运行 harness approve --branch ${branch} 展示差异，再按预览给出的命令在你的终端确认` };
+    return humanResult(branch, `核心授权契约或验收清单在授权后改过，交付前需要你确认新内容；Agent 先运行 harness approve --branch ${branch} 展示差异，再按预览给出的命令在你的终端确认`);
   }
   // 剩下的都要人来做（门禁改动确认、主 Worktree 不洁净），交给 Agent 的汇报说明。
-  if (status.blockers.length > 0) return null;
+  if (status.blockers.length > 0) {
+    return humanResult(branch, `门禁改动或主 Worktree 状态待人工确认（${status.blockers.join("、")}）`);
+  }
   if (status.delivery.mode === "remote") {
     if (status.submitted?.current && status.submitted.stage === "ready") return null;
     if (continuation) return owed(continuation.summary, continuation.next);
@@ -216,16 +228,16 @@ function stageOwed({ project, root, branch, status, sessionBranches, owed }) {
   const link = approvalRecord(root, branch)?.stages;
   if (!link) return null;
   const progress = stageProgress({ root, link, mainCommit: status.mainCommit });
-  if (progress.invalid) return { branch, human: `${branch}：${formatProgress(progress)}` };
+  if (progress.invalid) return humanResult(branch, formatProgress(progress), "方案后续阶段需要用户重新授权");
   // 本阶段还没合入（例如没合并就删掉了分支）时，不提示后续阶段。
   if (!progress.stages.find((item) => item.id === link.stage)?.landed) return null;
   const next = progress.next;
   if (!next) return null;
   if (next.open.length > 0) {
     if (next.open.some((name) => sessionBranches.has(name))) return null;
-    return owed(`方案 ${progress.file} 的下一阶段 ${next.id} 在分支 ${next.open[0]} 上还没有交付`, `接着完成分支 ${next.open[0]}：harness status --branch ${next.open[0]}`);
+    return owed(`方案 ${progress.file} 的下一阶段 ${next.id} 在分支 ${next.open[0]} 上还没有交付`, `接着完成分支 ${next.open[0]}：harness status --branch ${next.open[0]}`, "方案的下一阶段还没有交付");
   }
-  return owed(`方案 ${progress.file} 还有后续阶段 ${next.id}（${next.title}）没有开始`, nextStageStep({ project, progress, mainRef: status.mainRef }));
+  return owed(`方案 ${progress.file} 还有后续阶段 ${next.id}（${next.title}）没有开始`, nextStageStep({ project, progress, mainRef: status.mainRef }), "方案还有后续阶段没有开始");
 }
 
 /** 进展指纹：分支顶端、阻塞项、欠项与任务 Worktree 里未提交文件的内容。两次结束之间指纹没变，说明没有进展。 */
@@ -280,10 +292,10 @@ export function formatReleaseNotice(owed, blocks, idle) {
  */
 export function stopCheck({ cwd, client, session }) {
   const project = loadGuardProject(cwd);
-  if (!project || !session) return { decision: "allow" };
+  if (!project || !session) return { decision: "allow", human: [] };
   const root = project.root;
   const state = readSession(root, { client, session });
-  if (!state) return { decision: "allow" };
+  if (!state) return { decision: "allow", human: [] };
 
   const escalations = listEscalations(root, "open");
   const worktrees = new Map(worktreeEntries(root).map((entry) => [entry.branch, entry.path]));
@@ -300,7 +312,10 @@ export function stopCheck({ cwd, client, session }) {
     })
     .filter(Boolean);
   const owed = results.filter((item) => !item.human);
-  const human = results.filter((item) => item.human).map((item) => item.human);
+  const human = results.filter((item) => item.human).map(({ branch, human: text, summary }) => ({ branch, text, ...(summary && { summary }) }));
+  const humanText = human.map(({ branch, text }) => `${branch}：${text}`);
+  const text = humanText.join("；");
+  const humanNotice = human.length > 0 && state.lastNotice !== text ? `${text}。` : undefined;
   // 要人处理的问题消除后忘掉上一条提示，同一问题再出现时重新提示。
   if (human.length === 0 && state.lastNotice !== undefined) {
     delete state.lastNotice;
@@ -308,19 +323,23 @@ export function stopCheck({ cwd, client, session }) {
   }
   if (owed.length === 0) {
     // 只差人来处理时放行；同一条提示只给一次，不在每次结束时重复。
-    const text = human.join("；");
-    const notice = human.length > 0 && state.lastNotice !== text ? `${text}。` : undefined;
-    if (state.lastBlock || notice) {
+    if (state.lastBlock || humanNotice) {
       delete state.lastBlock;
-      if (notice) state.lastNotice = text;
+      if (humanNotice) state.lastNotice = text;
       saveSession(root, state);
     }
-    return { decision: "allow", owed, notice };
+    return { decision: "allow", owed, notice: humanNotice, human };
   }
 
   const print = fingerprint(owed, worktrees);
   if (state.lastBlock?.fingerprint === print) {
-    if (state.lastBlock.unresolved) return { decision: "allow", owed, unresolved: true };
+    if (state.lastBlock.unresolved) {
+      if (humanNotice) {
+        state.lastNotice = text;
+        saveSession(root, state);
+      }
+      return { decision: "allow", owed, unresolved: true, notice: humanNotice, human };
+    }
     // 旧版会话记录没有 blocks，或记录被改坏时，当作已经拦过一次。
     const recorded = state.lastBlock.blocks;
     const blocks = Number.isInteger(recorded) && recorded >= 1 ? recorded : 1;
@@ -329,18 +348,47 @@ export function stopCheck({ cwd, client, session }) {
       state.lastBlock.blocks = blocks + 1;
       saveSession(root, state);
       appendLedger(root, { event: "stop.block", branches: owed.map((item) => item.branch), client });
-      return { decision: "block", reason: formatStopReason(owed, human), owed };
+      return { decision: "block", reason: formatStopReason(owed, humanText), owed, human };
     }
     for (const { branch, status, missing } of owed) {
       appendLedger(root, { event: "stop.unresolved", branch, head: status.branchCommit, missing, blocks, client });
     }
     state.lastBlock.unresolved = true;
+    if (humanNotice) state.lastNotice = text;
     saveSession(root, state);
-    return { decision: "allow", owed, unresolved: true, notice: formatReleaseNotice(owed, blocks, idle) };
+    return { decision: "allow", owed, unresolved: true, notice: formatReleaseNotice(owed, blocks, idle), human };
   }
 
   state.lastBlock = { fingerprint: print, at: new Date().toISOString(), blocks: 1 };
   saveSession(root, state);
   appendLedger(root, { event: "stop.block", branches: owed.map((item) => item.branch), client });
-  return { decision: "block", reason: formatStopReason(owed, human), owed };
+  return { decision: "block", reason: formatStopReason(owed, humanText), owed, human };
+}
+
+/** Stop 放行且确实需要人处理时发送通知，通知异常不能影响钩子结果。 */
+export async function afterStop(outcome, { cwd, session, env, home, fetchImpl } = {}) {
+  if (outcome?.decision !== "allow" || !outcome.notice) return;
+  try {
+    const { notifyBestEffort } = await import("../notify/notify.mjs");
+    // 本机提示可能带文件路径、阶段标题和执行细节，外发时优先使用专门的简短摘要。
+    const items = [
+      ...(outcome.human ?? []).map(({ branch, text, summary }) => ({ branch, text: summary ?? text })),
+      ...(outcome.unresolved
+        ? (outcome.owed ?? []).map(({ branch, missing, summary }) => ({ branch, text: summary ?? missing }))
+        : []),
+    ];
+    const branch = [...new Set(items.map((item) => item.branch))].join("、");
+    await notifyBestEffort({
+      cwd,
+      kind: outcome.unresolved ? "stalled" : "waiting",
+      items,
+      branch,
+      session,
+      env,
+      home,
+      fetchImpl,
+    });
+  } catch {
+    // 通知处理异常不能影响钩子的门禁结果。
+  }
 }

@@ -93,7 +93,10 @@ test("删除分支后的损坏义务不会使整个 Stop 异常放行，上报�
   assert.match(first.reason, /合并后验收待完成/);
   const record = open(repo, { branch, head: "f".repeat(40) });
   assert.equal(record.context.head, main, "不能用验签失败义务里的 branchTip 作绑定");
-  assert.equal(stop(repo), null);
+  const waiting = stop(repo);
+  assert.equal(waiting?.decision, undefined, "有效上报后放行");
+  assert.match(waiting?.systemMessage ?? "", /已上报合并后验收阻塞，等待人工答复/);
+  assert.equal(stop(repo), null, "相同人工事项不重复提示");
   assert.equal(repo.cli("status", "--post-merge").status, 1, "上报不关闭验收义务");
 });
 
@@ -159,7 +162,9 @@ test("义务读取失败时保存的上报不能伪装成空快照，读取恢�
   const reopened = open(repo, { branch });
   assert.equal(reopened.context.head, head);
   assert.ok(reopened.context.obligations.length > 0);
-  assert.equal(stop(repo), null, "重新读取并绑定实际快照的上报才允许等待");
+  const waiting = stop(repo);
+  assert.equal(waiting?.decision, undefined, "重新读取并绑定实际快照的上报才允许等待");
+  assert.match(waiting?.systemMessage ?? "", /已上报阻塞，等待人工答复/);
 });
 
 test("主分支配置损坏时本地任务仍可保存未绑定上报，配置恢复后重新打开才绑定", () => {

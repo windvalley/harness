@@ -37,6 +37,11 @@ harness dashboard --capture-health</code></pre></div>
     <p>采样保存在用户级观测目录，不改项目账本或证据。Dashboard 启动时指定该选项只采样一次，不会随页面刷新重复写入。没有采样前不展示虚构的健康历史。</p>
     <p>任务漏斗只关联具有稳定 <code>taskId</code> 的验证、评审和交付事件。无法可靠关联的旧事件单独计数，远程同步还要通过提交祖先关系核对，不能证明时显示未关联。</p>
 
+    <h3 id="observability-notify">门禁与交付通知</h3>
+    <p>离开终端时可通过企业微信、飞书或通用 HTTPS webhook 接收通知。在本机 <code>~/.config/harness/notify.json</code> 配置一次即可用于所有项目，默认关闭。</p>
+    <p>收尾检查放行等待人工处理、反复拦截后放行、本地合并完成或后续步骤失败，以及 PR/MR 首次就绪时发送。一次放行合并本会话的待办摘要，各通道并发，有至多两秒的请求预算。</p>
+    <p>通知只包含项目、分支、会话标识与简短事项，失败不影响门禁和命令退出码。通道载荷、开关及隐私边界见<a href="https://github.com/windvalley/harness/blob/main/docs/reference.md#门禁与交付通知">门禁与交付通知配置</a>。</p>
+
     <h3 id="observability-security">本机与隐私边界</h3>
     <ul>
       <li>API 需要每次启动生成的随机令牌，并校验 <code>Host</code>、<code>Origin</code> 和跨站请求。</li>

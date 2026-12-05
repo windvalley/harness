@@ -1,0 +1,159 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { buildMessage, deliver, loadNotifyConfig, notifyBestEffort, notifyFile } from "../src/notify/notify.mjs";
+
+const channels = [
+  { name: "work", kind: "wecom", webhook: "https://notify.example.test/work" },
+  { name: "lark", kind: "feishu", webhook: "https://notify.example.test/lark" },
+  { name: "custom", kind: "webhook", url: "https://notify.example.test/custom" },
+];
+const config = { version: 1, enabled: true, channels };
+const message = buildMessage({ kind: "waiting", project: "demo", branch: "task/a", session: "session-1", items: ["等待授权"], at: "2026-12-05T12:00:00Z" });
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "harness-notify-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "notify.json");
+  return { dir, file, write: (value) => writeFileSync(file, JSON.stringify(value)) };
+}
+
+function response(data) {
+  return new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } });
+}
+
+test("通知配置使用本机文件，缺失静默禁用，默认超时为两秒", (t) => {
+  const { dir, file, write } = fixture(t);
+  assert.equal(notifyFile({}, dir), join(dir, ".config/harness/notify.json"));
+  assert.equal(notifyFile({ HARNESS_NOTIFY_FILE: file }, dir), file);
+  assert.deepEqual(loadNotifyConfig(file), { enabled: false });
+  write(config);
+  assert.deepEqual(loadNotifyConfig(file), { enabled: true, timeoutMs: 2000, channels });
+  write({ ...config, enabled: false, timeoutMs: 10 });
+  assert.equal(loadNotifyConfig(file).enabled, false);
+});
+
+test("错误配置全份禁用，诊断不携带配置原文或凭据", (t) => {
+  const { file, write } = fixture(t);
+  for (const [value, problem] of [
+    [[], /顶层/],
+    [{ ...config, version: 2 }, /version/],
+    [{ ...config, enabled: "true" }, /enabled/],
+    [{ ...config, channels: [] }, /channels/],
+    [{ ...config, channels: [{ kind: "other-secret" }] }, /kind/],
+    [{ ...config, channels: [{ kind: "wecom", webhook: "http://example.test?key=fake-secret" }] }, /HTTPS/],
+    [{ ...config, channels: [{ kind: "webhook", url: "not an address" }] }, /HTTPS/],
+    [{ ...config, timeoutMs: 0 }, /timeoutMs/],
+    [{ ...config, timeoutMs: 2001 }, /timeoutMs/],
+  ]) {
+    write(value);
+    const result = loadNotifyConfig(file);
+    assert.equal(result.enabled, false);
+    assert.match(result.problem, problem);
+    assert.doesNotMatch(result.problem, /fake-secret|other-secret/);
+  }
+  writeFileSync(file, '{"token":"fake-secret"');
+  assert.match(loadNotifyConfig(file).problem, /读取或解析/);
+  assert.doesNotMatch(loadNotifyConfig(file).problem, /fake-secret/);
+});
+
+test("三种通道分别使用机器人载荷与通用事件载荷，并禁止 HTTP 重定向", async () => {
+  const requests = [];
+  const result = await deliver({ ...config, timeoutMs: 100 }, message, {
+    fetchImpl: async (url, options) => {
+      requests.push({ url, ...options, body: JSON.parse(options.body) });
+      if (url.endsWith("work")) return response({ errcode: 0 });
+      if (url.endsWith("lark")) return response({ code: 0 });
+      return new Response(null, { status: 204 });
+    },
+  });
+  assert.deepEqual(result, channels.map(({ name }) => ({ name, ok: true })));
+  assert.deepEqual(requests.map(({ url }) => url), channels.map((channel) => channel.webhook ?? channel.url));
+  assert.deepEqual(requests[0].body, { msgtype: "markdown", markdown: { content: message.text } });
+  assert.deepEqual(requests[1].body, { msg_type: "text", content: { text: message.text } });
+  assert.deepEqual(requests[2].body, { title: message.title, text: message.text, kind: "waiting", project: "demo", branch: "task/a", session: "session-1", at: "2026-12-05T12:00:00Z" });
+  for (const request of requests) {
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers["content-type"], "application/json");
+    assert.equal(request.redirect, "error");
+    assert.ok(request.signal instanceof AbortSignal);
+  }
+});
+
+test("并发发送时网络错误、整个请求超时、响应体读取超时及机器人错误互相隔离", async () => {
+  const cases = [
+    ["network", "webhook"], ["timeout", "webhook"], ["body", "feishu"],
+    ["4xx", "webhook"], ["5xx", "webhook"], ["malformed", "wecom"],
+    ["wecom-error", "wecom"], ["feishu-error", "feishu"], ["legacy", "feishu"], ["good", "webhook"],
+  ];
+  const calls = new Map();
+  const pending = deliver({ enabled: true, timeoutMs: 40, channels: cases.map(([name, kind]) => ({ name, kind, [kind === "webhook" ? "url" : "webhook"]: `https://notify.example.test/${name}` })) }, message, {
+    fetchImpl: async (url, { signal }) => {
+      const name = url.split("/").at(-1);
+      calls.set(name, signal);
+      switch (name) {
+        case "network": throw new Error("fake-private-webhook-key");
+        case "timeout": return new Promise(() => {});
+        case "body": return { ok: true, json: () => new Promise(() => {}) };
+        case "4xx": return new Response(null, { status: 429 });
+        case "5xx": return new Response(null, { status: 503 });
+        case "malformed": return new Response("invalid JSON");
+        case "wecom-error": return response({ errcode: 93000, errmsg: "fake-private-webhook-key" });
+        case "feishu-error": return response({ code: 19021, msg: "secret" });
+        case "legacy": return response({ StatusCode: 0 });
+        default: return new Response(null, { status: 200 });
+      }
+    },
+  });
+  assert.equal(calls.size, cases.length, "全部通道并发启动");
+  const result = await pending;
+  assert.deepEqual(result.filter(({ ok }) => ok).map(({ name }) => name), ["legacy", "good"]);
+  const errors = new Map(result.map(({ name, error }) => [name, error]));
+  assert.match(errors.get("network"), /请求/);
+  assert.match(errors.get("timeout"), /超时/);
+  assert.match(errors.get("body"), /超时/);
+  assert.match(errors.get("4xx"), /429/);
+  assert.match(errors.get("5xx"), /503/);
+  assert.match(errors.get("malformed"), /读取失败/);
+  assert.match(errors.get("wecom-error"), /未确认/);
+  assert.match(errors.get("feishu-error"), /未确认/);
+  assert.equal(calls.get("timeout").aborted, true);
+  assert.equal(calls.get("body").aborted, true);
+  assert.doesNotMatch(JSON.stringify(result), /fake-private-webhook-key/);
+});
+
+test("禁用开关、禁用配置及缺失配置均不发请求", async (t) => {
+  const { file, write } = fixture(t);
+  let requests = 0;
+  const options = { cwd: "/unused", kind: "waiting", env: { HARNESS_NOTIFY_FILE: file }, fetchImpl: async () => { requests++; } };
+  assert.equal(await notifyBestEffort(options), undefined);
+  write({ ...config, enabled: false });
+  await notifyBestEffort(options);
+  write(config);
+  await notifyBestEffort({ ...options, env: { ...options.env, HARNESS_NOTIFY: "off" } });
+  assert.equal(requests, 0);
+});
+
+test("消息保留项目、分支、会话及恢复提示，截断长摘要并遮盖凭据和绝对路径", () => {
+  const built = buildMessage({
+    kind: "stalled", project: "demo", branch: "task/a、task/b", session: "session-1",
+    items: [
+      { branch: "task/a", text: 'API_KEY=fake-api-key key=fake-bot-key "/private/repo with spaces/src/a.js" https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom https://open.feishu.cn/open-apis/bot/v2/hook/fake-feishu' },
+      { branch: "task/b", text: "待验证 " + "长".repeat(1800) },
+      { branch: "task/c", text: "待评审 " + "🙂".repeat(1800) },
+    ],
+  });
+  assert.ok(Array.from(built.text).length <= 800);
+  assert.match(built.text, /项目：demo/);
+  assert.match(built.text, /会话：session-1/);
+  assert.match(built.text, /task\/a：/);
+  assert.match(built.text, /task\/b：待验证/);
+  assert.match(built.text, /task\/c：待评审/);
+  assert.match(built.text, /恢复：回到该项目会话发送「继续」$/);
+  assert.doesNotMatch(JSON.stringify(built), /fake-(api|bot|wecom|feishu)|\/private\/repo|with spaces/);
+  const delivered = buildMessage({ kind: "delivered", project: "demo", items: ["PR/MR 已就绪：https://user:fake-secret@code.example.test/acme/demo/pull/1?token=fake-token"] });
+  assert.match(delivered.text, /https:\/\/code\.example\.test\/acme\/demo\/pull\/1/);
+  assert.doesNotMatch(delivered.text, /fake-secret|fake-token|user:/);
+});
