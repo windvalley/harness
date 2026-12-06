@@ -11,7 +11,7 @@ const channels = [
   { name: "custom", kind: "webhook", url: "https://notify.example.test/custom" },
 ];
 const config = { version: 1, enabled: true, channels };
-const message = buildMessage({ kind: "waiting", project: "demo", branch: "task/a", session: "session-1", items: ["等待授权"], at: "2026-12-05T12:00:00Z" });
+const message = buildMessage({ kind: "waiting", project: "demo", client: "codex", branch: "task/a", session: "session-1", items: ["等待授权"], at: "2026-12-05T12:00:00Z" });
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "harness-notify-test-"));
@@ -73,7 +73,7 @@ test("三种通道分别使用机器人载荷与通用事件载荷，并禁止 H
   assert.deepEqual(requests.map(({ url }) => url), channels.map((channel) => channel.webhook ?? channel.url));
   assert.deepEqual(requests[0].body, { msgtype: "markdown", markdown: { content: message.text } });
   assert.deepEqual(requests[1].body, { msg_type: "text", content: { text: message.text } });
-  assert.deepEqual(requests[2].body, { title: message.title, text: message.text, kind: "waiting", project: "demo", branch: "task/a", session: "session-1", at: "2026-12-05T12:00:00Z" });
+  assert.deepEqual(requests[2].body, { title: message.title, text: message.text, kind: "waiting", project: "demo", client: "codex", branch: "task/a", session: "session-1", at: "2026-12-05T12:00:00Z" });
   for (const request of requests) {
     assert.equal(request.method, "POST");
     assert.equal(request.headers["content-type"], "application/json");
@@ -136,9 +136,9 @@ test("禁用开关、禁用配置及缺失配置均不发请求", async (t) => {
   assert.equal(requests, 0);
 });
 
-test("消息保留项目、分支、会话及恢复提示，截断长摘要并遮盖凭据和绝对路径", () => {
+test("消息保留项目、客户端、分支、会话及恢复提示，截断长摘要并遮盖凭据和绝对路径", () => {
   const built = buildMessage({
-    kind: "stalled", project: "demo", branch: "task/a、task/b", session: "session-1",
+    kind: "stalled", project: "demo", client: "claude", branch: "task/a、task/b", session: "session-1",
     items: [
       { branch: "task/a", text: 'API_KEY=fake-api-key key=fake-bot-key "/private/repo with spaces/src/a.js" https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom https://open.feishu.cn/open-apis/bot/v2/hook/fake-feishu' },
       { branch: "task/b", text: "待验证 " + "长".repeat(1800) },
@@ -147,6 +147,8 @@ test("消息保留项目、分支、会话及恢复提示，截断长摘要并�
   });
   assert.ok(Array.from(built.text).length <= 800);
   assert.match(built.text, /项目：demo/);
+  assert.match(built.text, /客户端：claude/);
+  assert.equal(built.client, "claude");
   assert.match(built.text, /会话：session-1/);
   assert.match(built.text, /task\/a：/);
   assert.match(built.text, /task\/b：待验证/);

@@ -2453,7 +2453,9 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 
 - `version` 固定为 `1`，`channels` 至少包含一项，`name` 用于区分通道。
 - `wecom` 向企业微信群机器人发送 Markdown 消息，`feishu` 向飞书自定义机器人发送纯文本消息，二者使用 `webhook` 字段。
-- 通用 `webhook` 使用 `url` 字段，将 `title`、`text`、`kind`、`project`、`branch`、`session`、`at` 作为 JSON 对象 POST 给接收端。
+- 通用 `webhook` 使用 `url` 字段，将 `title`、`text`、`kind`、`project`、`branch`、`session`、`at` 以及能确定来源时的 `client` 作为 JSON 对象 POST 给接收端。
+- `client` 是客户端的稳定标识，例如 `claude`、`codex`、`dsh` 或 `antigravity`。
+  Stop Hook 通知会填充该字段；合并和提交命令没有可靠的客户端上下文时省略该字段。
 - 把 `enabled` 设为 `false` 可以关闭通知，省略时默认为开启。
 - `HARNESS_NOTIFY=off` 可以临时关闭当前进程的所有通知，也可以设置在客户端的运行环境中。
 - `timeoutMs` 默认 2000 毫秒，可在 1 到 2000 毫秒范围内缩短请求预算。

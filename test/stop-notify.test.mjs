@@ -56,6 +56,7 @@ test("方案未授权时 Stop 一次通知，Linked Worktree 仍使用主 Worktr
   const [notice] = requests();
   assert.equal(notice.kind, "waiting");
   assert.equal(notice.project, "repo");
+  assert.equal(notice.client, "claude");
   assert.equal(notice.branch, branch);
   assert.equal(notice.session, SESSION);
   assert.match(notice.text, /方案已交，等你同意实施/);

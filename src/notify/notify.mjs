@@ -97,13 +97,15 @@ function itemText(item) {
   return [safeText(item.branch), safeText(item.text)].filter(Boolean).join("：");
 }
 
-export function buildMessage({ kind, project, branch, session, items = [], at = new Date().toISOString() }) {
+export function buildMessage({ kind, project, client, branch, session, items = [], at = new Date().toISOString() }) {
   const title = `[harness] ${KIND_TITLES[kind]}`;
   const safeProject = truncate(safeText(project || "未知项目"), 100);
+  const safeClient = truncate(safeText(client), 40);
   const safeBranch = truncate(safeText(branch), 120);
   const safeSession = truncate(safeText(session), 100);
   const safeAt = truncate(safeText(at), 40);
   const lines = [title, `项目：${safeProject}`];
+  if (safeClient) lines.push(`客户端：${safeClient}`);
   if (safeBranch) lines.push(`分支：${safeBranch}`);
   if (safeSession) lines.push(`会话：${safeSession}`);
   lines.push(`时间：${safeAt}`);
@@ -118,7 +120,16 @@ export function buildMessage({ kind, project, branch, session, items = [], at = 
     const itemLimit = Math.min(240, Math.max(24, Math.floor(budget / entries.length) - 3));
     body = label + truncate(entries.map((entry) => `\n- ${truncate(entry, itemLimit)}`).join(""), budget);
   }
-  return { title, text: header + body + footer, kind, project: safeProject, branch: safeBranch, session: safeSession, at: safeAt };
+  return {
+    title,
+    text: header + body + footer,
+    kind,
+    project: safeProject,
+    ...(safeClient ? { client: safeClient } : {}),
+    branch: safeBranch,
+    session: safeSession,
+    at: safeAt,
+  };
 }
 
 function bodyFor(channel, message) {
@@ -183,7 +194,7 @@ function writeDiagnostic(text) {
 }
 
 /** 通知异常只在本机输出简短诊断，永远不向门禁或交付命令抛出错误。 */
-export async function notifyBestEffort({ cwd, kind, items = [], session, branch, at, env = process.env, home, fetchImpl = globalThis.fetch } = {}) {
+export async function notifyBestEffort({ cwd, kind, items = [], client, session, branch, at, env = process.env, home, fetchImpl = globalThis.fetch } = {}) {
   try {
     if (env.HARNESS_NOTIFY === "off") return;
     const config = loadNotifyConfig(notifyFile(env, home));
@@ -195,7 +206,7 @@ export async function notifyBestEffort({ cwd, kind, items = [], session, branch,
     } catch {
       project = basename(String(cwd || "未知项目"));
     }
-    const message = buildMessage({ kind, project, branch, session, items, at });
+    const message = buildMessage({ kind, project, client, branch, session, items, at });
     const results = await deliver(config, message, { fetchImpl });
     const failed = results.filter((item) => !item.ok);
     if (failed.length > 0) {

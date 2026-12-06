@@ -366,7 +366,7 @@ export function stopCheck({ cwd, client, session }) {
 }
 
 /** Stop 放行且确实需要人处理时发送通知，通知异常不能影响钩子结果。 */
-export async function afterStop(outcome, { cwd, session, env, home, fetchImpl } = {}) {
+export async function afterStop(outcome, { cwd, client, session, env, home, fetchImpl } = {}) {
   if (outcome?.decision !== "allow" || !outcome.notice) return;
   try {
     const { notifyBestEffort } = await import("../notify/notify.mjs");
@@ -382,6 +382,7 @@ export async function afterStop(outcome, { cwd, session, env, home, fetchImpl } 
       cwd,
       kind: outcome.unresolved ? "stalled" : "waiting",
       items,
+      client,
       branch,
       session,
       env,
