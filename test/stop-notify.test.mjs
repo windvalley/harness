@@ -60,7 +60,7 @@ test("方案未授权时 Stop 一次通知，Linked Worktree 仍使用主 Worktr
   assert.equal(notice.branch, branch);
   assert.equal(notice.session, SESSION);
   assert.match(notice.text, /方案已交，等你同意实施/);
-  assert.match(notice.text, /恢复：回到该项目会话发送「继续」/);
+  assert.doesNotMatch(notice.text, /恢复：回到该项目会话发送「继续」/);
   assert.doesNotMatch(notice.text, /登录成功后进入首页|contract\.md/);
   assert.deepEqual(outcome(repo, dir).human, [{ branch, text: "方案已交，等你同意实施" }]);
   assert.equal(stop(repo), null);

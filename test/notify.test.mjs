@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildMessage, deliver, loadNotifyConfig, notifyBestEffort, notifyFile } from "../src/notify/notify.mjs";
+import { buildMessage, deliver, formatLocalIso, loadNotifyConfig, notifyBestEffort, notifyFile } from "../src/notify/notify.mjs";
 
 const channels = [
   { name: "work", kind: "wecom", webhook: "https://notify.example.test/work" },
@@ -136,7 +136,14 @@ test("禁用开关、禁用配置及缺失配置均不发请求", async (t) => {
   assert.equal(requests, 0);
 });
 
-test("消息保留项目、客户端、分支、会话及恢复提示，截断长摘要并遮盖凭据和绝对路径", () => {
+test("通知时间使用本机时区并保留偏移", () => {
+  const instant = new Date("2026-12-06T11:36:50.740Z");
+  assert.equal(formatLocalIso(instant, "Asia/Shanghai"), "2026-12-06T19:36:50.740+08:00");
+  assert.equal(formatLocalIso(instant, "America/New_York"), "2026-12-06T06:36:50.740-05:00");
+  assert.match(buildMessage({ kind: "delivered", project: "demo" }).at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$/);
+});
+
+test("消息保留项目、客户端、分支和会话，截断长摘要并遮盖凭据和绝对路径", () => {
   const built = buildMessage({
     kind: "stalled", project: "demo", client: "claude", branch: "task/a、task/b", session: "session-1",
     items: [
@@ -153,7 +160,7 @@ test("消息保留项目、客户端、分支、会话及恢复提示，截断�
   assert.match(built.text, /task\/a：/);
   assert.match(built.text, /task\/b：待验证/);
   assert.match(built.text, /task\/c：待评审/);
-  assert.match(built.text, /恢复：回到该项目会话发送「继续」$/);
+  assert.doesNotMatch(built.text, /恢复：回到该项目会话发送「继续」/);
   assert.doesNotMatch(JSON.stringify(built), /fake-(api|bot|wecom|feishu)|\/private\/repo|with spaces/);
   const delivered = buildMessage({ kind: "delivered", project: "demo", items: ["PR/MR 已就绪：https://user:fake-secret@code.example.test/acme/demo/pull/1?token=fake-token"] });
   assert.match(delivered.text, /https:\/\/code\.example\.test\/acme\/demo\/pull\/1/);

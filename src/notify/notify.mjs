@@ -97,7 +97,28 @@ function itemText(item) {
   return [safeText(item.branch), safeText(item.text)].filter(Boolean).join("：");
 }
 
-export function buildMessage({ kind, project, client, branch, session, items = [], at = new Date().toISOString() }) {
+// 通知面向人阅读，保留发送进程的本机时区和偏移，避免把本地时间显示成 UTC。
+export function formatLocalIso(date = new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    calendar: "iso8601",
+    numberingSystem: "latn",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    fractionalSecondDigits: 3,
+    hourCycle: "h23",
+    timeZoneName: "longOffset",
+  }).formatToParts(date);
+  const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const offset = fields.timeZoneName === "GMT" ? "+00:00" : fields.timeZoneName.replace(/^GMT/, "");
+  return `${fields.year}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}:${fields.second}.${fields.fractionalSecond}${offset}`;
+}
+
+export function buildMessage({ kind, project, client, branch, session, items = [], at = formatLocalIso() }) {
   const title = `[harness] ${KIND_TITLES[kind]}`;
   const safeProject = truncate(safeText(project || "未知项目"), 100);
   const safeClient = truncate(safeText(client), 40);
@@ -109,20 +130,19 @@ export function buildMessage({ kind, project, client, branch, session, items = [
   if (safeBranch) lines.push(`分支：${safeBranch}`);
   if (safeSession) lines.push(`会话：${safeSession}`);
   lines.push(`时间：${safeAt}`);
-  const footer = kind === "waiting" || kind === "stalled" ? "\n恢复：回到该项目会话发送「继续」" : "";
   const header = lines.join("\n");
   const entries = items.map(itemText).filter(Boolean);
   let body = "";
   if (entries.length > 0) {
     const label = kind === "waiting" ? "\n在等：" : "\n事项：";
-    const budget = MAX_MESSAGE_LENGTH - Array.from(header + footer + label).length;
-    // 在总长度预算内优先保留各项摘要，恢复提示始终留在末尾。
+    const budget = MAX_MESSAGE_LENGTH - Array.from(header + label).length;
+    // 在总长度预算内优先保留各项摘要。
     const itemLimit = Math.min(240, Math.max(24, Math.floor(budget / entries.length) - 3));
     body = label + truncate(entries.map((entry) => `\n- ${truncate(entry, itemLimit)}`).join(""), budget);
   }
   return {
     title,
-    text: header + body + footer,
+    text: header + body,
     kind,
     project: safeProject,
     ...(safeClient ? { client: safeClient } : {}),
