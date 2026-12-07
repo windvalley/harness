@@ -952,7 +952,7 @@ export function branchReviewHistory(root, branch) {
 }
 
 // 分支名可能在交付后被复用；已经合入主分支的上一轮不属于新的任务。
-function lastBranchReview(root, branch, mainRef) {
+export function lastBranchReview(root, branch, mainRef) {
   const latest = branchReviewHistory(root, branch).at(-1);
   return latest && !landedIn(root, latest.reviewedCommit, mainRef) ? latest : null;
 }
@@ -991,12 +991,17 @@ export function resolveReviewStall(record, config = {}) {
   return { count, sameCommit, threshold, fallback, stalled: count >= threshold || sameCommit >= SAME_COMMIT_REJECT_LIMIT };
 }
 
-/** 当前提交没有有效正式评审时，最近一轮评审仍决定是否需要交给人，但不能作为当前提交的豁免依据。 */
+/**
+ * 评审停滞按分支判定，不要求当前提交已有正式评审：停滞之后 Agent 又提交的修复同样落在分支历史上。
+ * canWaive 排除两种情况：当前提交的评审已通过（不需要豁免），以及当前提交的评审记录存在但校验失败（先查清再豁免）。
+ */
 export function branchReviewStall({ root, branch, mainRef, config, review }) {
   const record = review.ok ? review.record : lastBranchReview(root, branch, mainRef);
   if (record?.verdict !== "reject") return null;
   const stall = resolveReviewStall(record, config);
-  return stall.stalled ? { ...stall, reviewedCommit: record.reviewedCommit, canWaive: review.ok } : null;
+  if (!stall.stalled) return null;
+  const canWaive = review.ok || review.code === "missing";
+  return { ...stall, reviewedCommit: record.reviewedCommit, canWaive };
 }
 
 export function describeReviewStall(stall) {
@@ -1006,11 +1011,18 @@ export function describeReviewStall(stall) {
 }
 
 export function stalledReviewGuidance({ branch, branchCommit, stall }) {
-  const resume = `用户明确同意继续修复或补评后，先运行 harness verify --branch ${branch}，再运行 harness review --branch ${branch} --fresh`;
-  if (stall.canWaive) {
-    return `停止自动修复与重评，待用户决定；${resume}；如选择豁免，Agent 先运行 harness review waive --branch ${branch}，只在预览成功后将人工确认命令展示给用户`;
+  const reviewed = stall.reviewedCommit ? stall.reviewedCommit.slice(0, 10) : "";
+  const since = reviewed && reviewed !== branchCommit.slice(0, 10)
+    ? `最近正式评审的是 ${reviewed}，当前提交 ${branchCommit.slice(0, 10)} 是之后的新提交；`
+    : "";
+  if (stall.canWaive === false) {
+    return `停止自动修复与重评，待用户决定。${since}当前提交的评审记录无法核对，先查清原因（签名、密钥或记录损坏），不要直接豁免`;
   }
-  return `最近正式评审的是 ${stall.reviewedCommit.slice(0, 10)}，当前提交 ${branchCommit.slice(0, 10)} 缺少有效正式评审，不能豁免；停止自动修复与重评，${resume}；补评后重新核对豁免资格`;
+  return (
+    `停止自动修复与重评，待用户决定。${since}` +
+    `用户选择继续修复时，先运行 harness verify --branch ${branch}，再运行 harness review --branch ${branch} --fresh；` +
+    `用户选择豁免时，Agent 直接运行 harness review waive --branch ${branch} 预览并展示人工确认命令，不再补评`
+  );
 }
 
 export async function reviewBranch({ cwd, branch, log = console.error, reviewer = runReviewer, exploratory = false, fresh = false }) {
