@@ -11,7 +11,6 @@ import {
   gitHooksConfig,
   loadGateProject,
   mainBranch,
-  pushGrantMissing,
   sameDelivery,
 } from "../lib/config.mjs";
 import { redact } from "../lib/redact.mjs";
@@ -34,6 +33,7 @@ import {
   worktreeEntries,
 } from "../lib/git.mjs";
 import { appendLedger, dataDir, readRecord, writeRecord } from "../lib/store.mjs";
+import { confirmSubjects, readDecision } from "../confirm/subject.mjs";
 import { EVIDENCE_KIND, verify, verifyConfigDigest } from "../verify/verify.mjs";
 import { unresolvedStop } from "../stop/session.mjs";
 import { entryTouched, followUps } from "../install/followups.mjs";
@@ -296,8 +296,11 @@ export async function checkGates({ project, root, branch, log = console.error, l
   // 拒绝信息里同时列出其他还没满足的人工项，让人一次处理完。
   const risk = assessRisk({ root, project, base: baseCommit, head: branchCommit });
   const when = label === "submit" ? "提交前" : "合并前";
-  const confirmRecord = readRecord(root, "confirm", resultTree);
-  const confirmed = confirmRecord.ok && confirmRecord.record.decision === "approve";
+  const subjects = confirmSubjects({ root, project, tree: resultTree, sensitive: risk.sensitivePaths });
+  const gateConfirm = readDecision(root, subjects.gate.key);
+  const riskConfirm = risk.confirmReasons.length > 0 ? readDecision(root, subjects.risk.key) : { ok: false };
+  const confirmed = gateConfirm.ok;
+  const riskConfirmed = riskConfirm.ok;
   const needsPlan = planEnforced(project.policy) && risk.reasons.length > 0;
   const planState = needsPlan
     ? approvalState({ root, branch, acceptanceText: showBlob(root, branchCommit, acceptancePath(project, branch)), at: branchCommit, checks: project.verify.checks })
@@ -307,7 +310,7 @@ export async function checkGates({ project, root, branch, log = console.error, l
     [
       !planState.approved && planState.stale && skip !== "plan" ? `另外还差人确认授权材料（${risk.reasons.join("；")}）：${planState.reason}，${planGuidance ?? reapprovalGuidance({ root, branch })}` : null,
       !planState.approved && !planState.stale && skip !== "plan" ? `另外还差用户同意实施（${risk.reasons.join("；")}）：${planState.reason}，${planGuidance ?? `${agentAfterConsent("同意实施", `harness approve --branch ${branch} --yes --note "<用户原话>"`)}，用户无需执行命令`}` : null,
-      risk.confirmReasons.length > 0 && !confirmed && skip !== "confirm" ? `另外还差人确认高风险改动（${risk.confirmReasons.join("；")}）：Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}` : null,
+      risk.confirmReasons.length > 0 && !riskConfirmed && skip !== "confirm" ? `另外还差人确认高风险改动（${risk.confirmReasons.join("；")}）：Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}` : null,
     ].filter(Boolean);
   // 门禁改动：需要人确认过这一版内容。
   const gate = gatePaths(project).flatMap((glob) => [glob]);
@@ -325,9 +328,8 @@ export async function checkGates({ project, root, branch, log = console.error, l
   const gateNeedsConfirm = bootstrap || change.changed || (governance.confirmOnGateChange !== false && gateTouched.length > 0);
   const riskNeedsConfirm = !bootstrap && risk.confirmReasons.length > 0;
   if (gateNeedsConfirm) {
-    const confirm = confirmRecord;
-    // 旧版本不认识 delivery.push，它签发的确认摘要里没有推送授权，开启推送时要按新摘要重新确认。
-    if (!confirmed || pushGrantMissing(change, confirmRecord.record)) {
+    // 门禁确认绑定门禁内容、交付设置与风险配置的摘要：这几项任何一处变化都会换成另一个键。
+    if (!confirmed) {
       // merge 与 submit 共用这段核对，拒绝信息按调用方说清是哪一步之前要确认。
       const reason = bootstrap
         ? `首次接入会把这个分支里的门禁配置变成主分支的信任根，需要人在${when}确认一次。`
@@ -339,7 +341,7 @@ export async function checkGates({ project, root, branch, log = console.error, l
         [
           reason,
           ...(listed.length > 0 ? [`  ${listed.join("\n  ")}`] : []),
-          ...(riskNeedsConfirm ? risk.confirmReasons.map((item) => `  风险信号: ${item}`) : []),
+          ...(riskNeedsConfirm && !riskConfirmed ? risk.confirmReasons.map((item) => `  风险信号: ${item}`) : []),
           ...alsoPending("confirm"),
           `Agent 先运行 harness confirm --branch ${branch} 展示摘要。`,
           humanExecutes(`harness confirm --branch ${branch} --yes`),
@@ -349,9 +351,9 @@ export async function checkGates({ project, root, branch, log = console.error, l
         "gate_change_unconfirmed",
       );
     }
-    log(`[${label}] 门禁改动已确认(确认人: ${confirm.record.by ?? "user"})`);
+    log(`[${label}] 门禁改动已确认(确认人: ${gateConfirm.record.by ?? "user"})`);
   }
-  // 方案：写了实施方案、改了库表或改动超过阈值的任务，必须有用户的实施授权记录，且授权后验收清单没有再改。
+  // 方案：写了核心契约、改了库表或改动超过阈值的任务，必须有用户的实施授权记录，且授权后验收清单没有再改。
   // 实时拦截只能约束走了方案流程的任务，这里兜住没写方案就直接做了大改动的情况。
   let approval = null;
   let revisions = [];
@@ -521,9 +523,9 @@ export async function checkGates({ project, root, branch, log = console.error, l
 
   if (risk.observed.length > 0) log(`[${label}] 风险观察（不拦截）: ${risk.observed.join("；")}`);
 
-  // 风险确认：证据与评审都通过之后再请人确认，确认绑定的就是这一版合并结果。
+  // 风险确认：证据与评审都通过之后再请人确认，确认绑定的是命中的敏感路径在这一版合并结果里的内容。
   if (riskNeedsConfirm) {
-    if (!confirmed) {
+    if (!riskConfirmed) {
       throw new MergeError(
         [
           `本次改动命中高风险信号，验证与评审已通过，需要人在${when}确认一次。`,
@@ -536,7 +538,7 @@ export async function checkGates({ project, root, branch, log = console.error, l
         "risk_unconfirmed",
       );
     }
-    log(`[${label}] 风险改动已确认(${risk.confirmReasons.join("；")}；确认人: ${confirmRecord.record.by ?? "user"})`);
+    log(`[${label}] 风险改动已确认(${risk.confirmReasons.join("；")}；确认人: ${riskConfirm.record.by ?? "user"})`);
   }
 
   return {

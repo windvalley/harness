@@ -63,41 +63,22 @@ describe("本地交付 delivery.push", () => {
     assert.match(output(summary), /合并后推送主分支/);
     assert.match(output(summary), /由此授予: .*普通推送到 origin 的主分支/);
   });
-  test("旧版本签发的确认摘要没有推送授权，不能复用", async () => {
+  test("开启推送改变交付设置，旧确认失效，重新确认后才推", () => {
     const repo = setup();
-    withRemote(repo);
+    const remote = withRemote(repo);
+    task(repo, "task/a");
+    // 推送关闭时先确认一次；之后分支开启推送，交付设置属于确认绑定内容，旧确认必须失效。
+    assert.equal(repo.cli("confirm", "--branch", "task/a", "--yes").status, 0);
     setDelivery(repo, "chore/push-on", PUSH);
-    const { writeRecord } = await import("../src/lib/store.mjs");
-    const { planMergeResult } = await import("../src/merge/merge.mjs");
-    const { loadGateProject } = await import("../src/lib/config.mjs");
-    const planned = planMergeResult({ project: loadGateProject(repo.root), root: repo.root, branch: "chore/push-on" });
-    const confirmWith = (after) =>
-      writeRecord(repo.root, "confirm", planned.resultTree, {
-        decision: "approve",
-        by: "tester",
-        confirmedAt: new Date().toISOString(),
-        summary: { delivery: { before: { mode: "local", remote: "origin", provider: null }, after, changed: true } },
-      });
-    // 旧版本不认识 push，摘要里的交付设置只有 mode、remote、provider。
-    const prior = { mode: "local", remote: "origin", provider: null };
-    const names = ["HARNESS_DATA_DIR", "HARNESS_KEY_DIR"];
-    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
-    for (const name of names) process.env[name] = repo.env[name];
-    try {
-      confirmWith(prior);
-      const refused = repo.cli("merge", "--branch", "chore/push-on");
-      assert.notEqual(refused.status, 0);
-      assert.match(refused.stderr, /gate_change_unconfirmed/);
-
-      confirmWith({ ...prior, push: true });
-      const allowed = repo.cli("merge", "--branch", "chore/push-on");
-      assert.equal(allowed.status, 0, `写明推送授权的记录应当放行: ${allowed.stderr}`);
-    } finally {
-      for (const name of names) {
-        if (saved[name] === undefined) delete process.env[name];
-        else process.env[name] = saved[name];
-      }
-    }
+    const refused = repo.cli("merge", "--branch", "chore/push-on");
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /gate_change_unconfirmed/);
+    assert.equal(repo.cli("confirm", "--branch", "chore/push-on", "--yes").status, 0);
+    const enabled = repo.cli("merge", "--branch", "chore/push-on");
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.equal(JSON.parse(enabled.stdout).push, null, "开启那次读到的主分支配置还是不推送");
+    const before = remoteRef(remote, "refs/heads/main");
+    assert.equal(remoteRef(remote, "refs/heads/main"), before);
   });
   test("合并结果关闭推送的那次合并不推送", () => {
     const { repo, remote } = pushing();

@@ -149,7 +149,7 @@ describe("先方案后实施", () => {
   test("用户同意后由 Agent 记录授权，不需要用户执行命令，但必须照录原话", () => {
     const repo = setup();
     const linked = linkedTask(repo);
-    commit(linked, "docs(login): 方案\n\n- 验收清单与实施方案", { [PLAN]: "# 实施方案\n", [ACCEPTANCE]: "- 登录成功后进入首页\n" });
+    commit(linked, "docs(login): 方案\n\n- 核心契约与验收清单", { [PLAN]: "# 实施方案\n", [CONTRACT]: CONTRACT_TEXT, [ACCEPTANCE]: "- 登录成功后进入首页\n" });
     const agent = bashHook(repo, linked, `.harness/bin/harness approve --branch ${BRANCH} --yes --note "${QUOTE}"`);
     assert.equal(agent.status, 0, `Agent 可以记录授权: ${agent.stderr}`);
     for (const args of [["--yes"], ["--yes", "--note", "  "]]) {

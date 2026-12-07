@@ -64,7 +64,13 @@ describe("多阶段方案授权", () => {
     assert.equal(derive(repo, D2, "s2").status, 0);
 
     const revise = (branch, files, stage, note) => {
-      repo.branch(branch, { [PLAN]: `# 实施方案（${branch}）\n`, "docs/changes/alpha/contract.md": CONTRACT_TEXT, ...files, [acc(branch)]: `- ${branch}\n` });
+      repo.branch(branch, {
+        [PLAN]: `# 实施方案（${branch}）\n`,
+        "docs/changes/alpha/contract.md": CONTRACT_TEXT,
+        [`src/${branch.replace(/[^0-9A-Za-z._-]+/g, "-")}.js`]: code(10),
+        ...files,
+        [acc(branch)]: `- ${branch}\n`,
+      });
       const result = repo.cli("approve", "--branch", branch, "--yes", "--note", note, "--stages", FILE, "--stage", stage);
       assert.equal(result.status, 0, result.stderr);
     };

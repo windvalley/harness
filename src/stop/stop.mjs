@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { acceptancePath, loadGateProject, loadGuardProject } from "../lib/config.mjs";
 import { matchAny } from "../lib/glob.mjs";
 import { changedPaths, git, gitOk, showBlob, worktreeEntries } from "../lib/git.mjs";
 import { appendLedger } from "../lib/store.mjs";
 import { listEscalations } from "../escalate/escalate.mjs";
-import { approvalRecord, approvalState, planSettings } from "../plan/plan.mjs";
+import { approvalRecord, approvalState, planDirGlobs } from "../plan/plan.mjs";
 import { formatProgress, nextStageStep, stageProgress } from "../plan/stages.mjs";
 import { describeReviewStall, stalledReviewGuidance } from "../review/review.mjs";
 import { branchStatus } from "../status.mjs";
@@ -105,7 +105,7 @@ function dirtyPaths(path) {
 }
 
 /**
- * 只写了方案、还没有实施授权：先方案后实施的任务交出方案后停下等用户同意，正是规则要求的。
+ * 只写了方案目录里的材料、还没有实施授权：先方案后实施的任务交出方案后停下等用户同意，正是规则要求的。
  * 改动全部落在验收清单与实施方案所在的目录里才算，已经动了代码的不算。
  */
 function awaitingApproval({ root, branch, status, worktree, dirty }) {
@@ -119,8 +119,8 @@ function awaitingApproval({ root, branch, status, worktree, dirty }) {
   const paths = [...new Set([...committed, ...dirty])];
   if (paths.length === 0) return false;
   const acceptance = acceptancePath(project, branch);
-  const planDirs = paths.filter((path) => matchAny(path, planSettings(project.config).markers)).map((path) => `${dirname(path)}/`);
-  if (!paths.every((path) => path === acceptance || planDirs.some((dir) => path.startsWith(dir)))) return false;
+  const dirs = planDirGlobs(project.config);
+  if (!paths.every((path) => path === acceptance || matchAny(path, dirs))) return false;
   const file = worktree ? join(worktree, acceptance) : null;
   const text = file && existsSync(file) ? readFileSync(file, "utf8") : showBlob(root, status.branchCommit, acceptance);
   const contractPath = approvalRecord(root, branch)?.contractPath;

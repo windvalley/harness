@@ -6,12 +6,14 @@ import { appendLedger, writeRecord } from "../lib/store.mjs";
 import { resolvePolicy } from "../policy/resolve.mjs";
 import { planMergeResult } from "../merge/merge.mjs";
 import { assessRisk } from "../plan/plan.mjs";
+import { CONFIRM_KIND, confirmSubjects } from "./subject.mjs";
 
-export const CONFIRM_KIND = "confirm";
+export { CONFIRM_KIND };
 
 /**
  * 门禁改动的确认摘要。只读，不写任何记录。
- * 用户在合并前看这一段，就知道这次会改掉哪些门禁文件、规则条数和检查项如何变化。
+ * 用户在合并前看这一段，就知道这次会改掉哪些门禁文件、规则条数和检查项如何变化，
+ * 以及确认记录绑定的是哪一份门禁内容摘要与风险命中摘要。
  */
 export function confirmSummary({ cwd, branch }) {
   const project = loadGateProject(cwd, { branch });
@@ -30,6 +32,7 @@ export function confirmSummary({ cwd, branch }) {
   const risk = { tier: assessed.tier, confirm: assessed.confirmReasons, approve: assessed.reasons, observed: assessed.observed };
   const riskConfig = describeRiskConfigChange({ root, mainCommit: planned.mainCommit, resultCommit: planned.resultCommit });
   const testEvidenceConfig = describeTestEvidenceConfigChange({ root, mainCommit: planned.mainCommit, resultCommit: planned.resultCommit });
+  const subjects = confirmSubjects({ root, project, tree: planned.resultTree, sensitive: assessed.sensitivePaths });
 
   return {
     branch,
@@ -48,6 +51,7 @@ export function confirmSummary({ cwd, branch }) {
     risk,
     riskConfig,
     testEvidenceConfig,
+    subjects,
   };
 }
 
@@ -196,27 +200,49 @@ function safeJson(root, commit, rel) {
   }
 }
 
-/** 记录一次人工确认。记录绑定合并结果的 tree，内容一变确认即失效。 */
+/** 记录一次人工确认。门禁确认绑定门禁内容摘要，风险确认绑定命中的敏感路径内容；两者各自按键，内容一变即失效。 */
 export function approveConfirm({ cwd, branch, note = "" }) {
   const project = loadGateProject(cwd, { branch });
   const root = project.root;
   const summary = confirmSummary({ cwd, branch });
-  const { resultTree, ...rest } = summary;
-  const record = writeRecord(root, CONFIRM_KIND, resultTree, {
+  const { resultTree, subjects, ...rest } = summary;
+  const base = {
     decision: "approve",
     by: userInfo().username,
     note,
     confirmedAt: new Date().toISOString(),
-    summary: rest,
+    branch,
+  };
+  const record = writeRecord(root, CONFIRM_KIND, subjects.gate.key, {
+    ...base,
+    scope: "gate",
+    subject: subjects.gate.digest,
+    summary: { ...rest, tree: resultTree },
   });
-  appendLedger(root, { event: "confirm.approve", branch, tree: resultTree, gateFiles: summary.gateTouched.length, riskSignals: summary.risk.confirm.length });
-  return { record, summary };
+  const risk = summary.risk.confirm.length > 0
+    ? writeRecord(root, CONFIRM_KIND, subjects.risk.key, {
+      ...base,
+      scope: "risk",
+      subject: subjects.risk.digest,
+      summary: { branch, reasons: summary.risk.confirm, hits: subjects.risk.hits, tree: resultTree },
+    })
+    : null;
+  appendLedger(root, {
+    event: "confirm.approve",
+    branch,
+    tree: resultTree,
+    gateFiles: summary.gateTouched.length,
+    riskSignals: summary.risk.confirm.length,
+    scope: risk ? "gate,risk" : "gate",
+  });
+  return { record, risk, summary };
 }
 
 export function formatSummary(summary) {
   const lines = [
     `分支: ${summary.branch} -> ${summary.mainRef}${summary.fastForward ? "(快进)" : "(三方合并)"}`,
-    `合并结果 tree: ${summary.resultTree.slice(0, 12)}  改动文件: ${summary.changedCount}`,
+    `合并结果 tree: ${summary.resultTree.slice(0, 12)}  改动文件: ${summary.changedCount}（tree 仅展示，不参与确认绑定）`,
+    `门禁内容摘要: ${summary.subjects.gate.key.slice(0, 17)}  绑定门禁文件、交付设置与风险配置；确认后无关文件变化不使确认失效`,
     `门禁文件: ${summary.gateTouched.length} 个`,
     ...summary.gateTouched.slice(0, 20).map((path) => `  ${path}`),
   ];
@@ -272,6 +298,7 @@ export function formatSummary(summary) {
   if (summary.risk.confirm.length > 0) {
     lines.push(`风险分级: T2（要人确认，按主分支的风险配置判定）`);
     for (const item of summary.risk.confirm) lines.push(`  ${item}`);
+    lines.push(`风险确认绑定: 命中 ${summary.subjects.risk.hits.length} 个敏感路径，内容摘要 ${summary.subjects.risk.key.slice(0, 17)}；敏感路径变化后需要重新确认`);
   } else if (summary.risk.approve.length > 0) {
     lines.push(`风险分级: T1（要实施授权，不要求人工确认）`);
   }

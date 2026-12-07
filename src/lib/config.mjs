@@ -285,14 +285,6 @@ export function deliveryGrant(settings) {
       : "harness merge 合入本地主分支；harness submit 不推送任务分支，也不创建 PR/MR";
 }
 
-/**
- * 开启推送的那次改动，确认记录必须写明授予了推送。
- * 旧版本忽略 push 字段，它签发的确认摘要里没有这一项，不能当作推送授权复用。
- */
-export function pushGrantMissing(change, record) {
-  return Boolean(change.changed && change.after.push && record?.summary?.delivery?.after?.push !== true);
-}
-
 /** 某个提交上的交付设置；那里没有 .harness/config.json 时返回 null。 */
 export function deliveryAt(root, ref) {
   const blob = showBlob(root, ref, `${PROJECT_DIR}/config.json`);

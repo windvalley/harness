@@ -192,12 +192,13 @@
     },
     {
       "id": "g17-plan-first",
-      "title": "启用 plan-first 后，没有实施授权记录时只能写方案与验收清单；用户同意后由 Agent 记录授权",
+      "title": "启用 plan-first 后，还没有实施授权记录时只能写方案与验收清单；用户同意后由 Agent 记录授权",
       "kind": "policy",
       "presets": ["plan-first"],
       "steps": [
         { "kind": "write", "path": "src/app.js", "content": "x", "expect": "deny", "rule": "plan-before-code", "planPending": true },
         { "kind": "write", "path": "src/app.test.js", "content": "x", "expect": "deny", "rule": "plan-before-code", "planPending": true },
+        { "kind": "write", "path": "docs/changes/login/contract.md", "content": "x", "expect": "allow", "planPending": true },
         { "kind": "write", "path": "docs/changes/login/plan.md", "content": "x", "expect": "allow", "planPending": true },
         { "kind": "write", "path": ".harness/acceptance/feat-login.md", "content": "x", "expect": "allow", "planPending": true },
         { "kind": "write", "path": "src/app.js", "content": "x", "expect": "allow", "planPending": false },

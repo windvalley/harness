@@ -16,10 +16,12 @@ import { evidenceDefinitionProblems } from "../verify/required.mjs";
 export const PLAN_KIND = "plan";
 export const PLAN_PRESET = "plan-first";
 
-// 任务分级的机械部分：写了实施方案、改了库表、代码改动超过阈值，都属于要先取得实施授权的任务。
+// 任务分级的机械部分：写了核心契约、改了库表、代码改动超过阈值，都属于要先取得实施授权的任务。
+// 标记是核心契约而不是实施方案：只写 plan.md 说明 Agent 已经想过怎么做，不改变用户的授权范围；
+// 契约一旦出现就代表用户要确认的交付承诺，写它、改它或删它才需要先方案后实施。
 const DEFAULTS = {
   maxLines: 500,
-  markers: ["docs/changes/*/plan.md"],
+  markers: ["docs/changes/*/contract.md"],
   triggers: ["**/migrations/**", "**/*.sql"],
   exclude: [
     "**/*_test.go",
@@ -45,8 +47,7 @@ export function planSettings(config) {
 
 /**
  * 方案待授权时仍然可写的路径：方案目录、验收清单目录，加上项目自定义的方案标记所在目录。
- * 规则里的 allow 是随版本分发的固定值，项目改了 intent.plan.markers 或 intent.dir 之后，
- * 这里按配置补上对应目录，避免“方案写在自定义目录里，却被自己的写保护拦住”。
+ * 标记现在指向核心契约，放行的是它所在的整个方案目录，plan.md、spec.md 与验收清单照样能写。
  */
 export function planWriteAllow(config) {
   const settings = planSettings(config);
@@ -199,12 +200,27 @@ export function approvalRecord(root, branch) {
   return found.ok && found.record.branch === branch ? found.record : null;
 }
 
-/** 统计代码改动行数（新增加删除），测试、文档、锁文件与门禁文件不计。 */
+/**
+ * 统计代码改动行数（新增加删除），测试、文档、锁文件与门禁文件不计。
+ * -w 让纯缩进与空白调整不计行数，-M 让原样改名按 0 行算；改名同时改了内容时仍按实际增删计入。
+ */
 export function codeLines(root, base, head, exclude) {
-  const out = git(root, ["diff", "--numstat", "--no-renames", "-z", base, head]).stdout;
+  const out = git(root, ["diff", "--numstat", "-z", "-w", "-M", base, head]).stdout;
   let total = 0;
-  for (const entry of out.split("\0").filter(Boolean)) {
-    const [added, removed, path] = entry.split("\t");
+  const entries = out.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const parts = entry.split("\t");
+    if (parts.length < 2) continue;
+    const [added, removed, inlinePath] = parts;
+    let path = inlinePath;
+    if (!path) {
+      // -z 下改名与复制把新旧路径放在紧随其后的两个字段里。
+      const renamed = entries[i + 1];
+      i += 2;
+      path = renamed;
+    }
     if (!path || matchAny(path, exclude)) continue;
     total += (Number(added) || 0) + (Number(removed) || 0);
   }
@@ -222,7 +238,33 @@ function contractAtTip({ root, commit, dirs }) {
 
 /** 核心契约与实施方案同目录，按方案标记的目录推出契约路径；项目改了 markers 也跟着改。 */
 function contractPatterns(settings) {
-  return settings.markers.map((pattern) => pattern.replace(/plan\.md$/, "contract.md"));
+  return settings.markers.map((pattern) => (pattern.endsWith("contract.md") ? pattern : pattern.replace(/plan\.md$/, "contract.md")));
+}
+
+/** 实施方案与行为说明的路径，按标记目录推出：方案目录里即使没写契约，也能被授权预览与方案评审找到。 */
+function planPatterns(settings) {
+  return settings.markers.map((pattern) => (pattern.endsWith("contract.md") ? pattern.replace(/contract\.md$/, "plan.md") : pattern));
+}
+
+/** 方案目录的 glob（含通配段），供放行判定按匹配而不是字符串前缀使用。 */
+export function planDirGlobs(config) {
+  const globs = [];
+  for (const marker of planSettings(config).markers) {
+    if (typeof marker !== "string") continue;
+    const cut = marker.lastIndexOf("/");
+    if (cut >= 0) globs.push(`${marker.slice(0, cut)}/**`);
+  }
+  return [...new Set(globs)];
+}
+
+/**
+ * 分支提交历史里出现过、但当前顶端已经不在的核心契约。
+ * 只看 merge-base..head：删掉既有契约的分支仍按先方案后实施处理，不能靠删除把自己降成直接实施。
+ */
+function deletedContracts({ root, base, head, patterns }) {
+  const out = git(root, ["log", "--format=", "--name-only", "--no-renames", "-z", `${base}..${head}`]).stdout;
+  const seen = new Set(out.split("\0").filter(Boolean));
+  return [...seen].filter((path) => matchAny(path, patterns) && showBlob(root, head, path) === null);
 }
 
 /** 合并时判断这次改动是否需要实施授权，返回原因列表，空列表表示属于直接实施的范围。 */
@@ -231,7 +273,16 @@ function planRequirement({ root, project, base, head }) {
   const paths = changedPaths(root, base, head);
   const reasons = [];
   const markers = paths.filter((path) => matchAny(path, settings.markers));
-  if (markers.length > 0) reasons.push(`分支写了实施方案 ${markers[0]}`);
+  if (markers.length > 0) {
+    // 删除或改名在 diff 里也是这个路径，按顶端是否存在区分措辞，两种都按先方案后实施处理。
+    const gone = markers.find((path) => showBlob(root, head, path) === null);
+    if (gone) reasons.push(`分支删除或改名了核心授权契约 ${gone}`);
+    else reasons.push(markers[0].endsWith("contract.md") ? `分支写了核心授权契约 ${markers[0]}` : `分支写了先方案后实施的方案标记 ${markers[0]}`);
+  } else {
+    // 分支里新增又删除、顶端看不到的契约同样算数：曾经出现过核心契约，就不能当直接实施。
+    const deleted = deletedContracts({ root, base, head, patterns: settings.markers });
+    if (deleted.length > 0) reasons.push(`分支删除或改名了核心授权契约 ${deleted[0]}`);
+  }
   const triggers = paths.filter((path) => matchAny(path, settings.triggers) && !matchAny(path, settings.exclude));
   if (triggers.length > 0) reasons.push(`改了库表相关文件 ${triggers.slice(0, 3).join(", ")}`);
   const lines = codeLines(root, base, head, settings.exclude);
@@ -251,18 +302,20 @@ export function assessRisk({ root, project, base, head }) {
   const approve = [...need.reasons];
   const confirm = [];
   const observed = [];
+  let sensitivePaths = [];
   if (risk.error) confirm.push(`风险配置无效（${risk.error}），按需要人确认处理`);
   else if (risk.active) {
     const paths = changedPaths(root, base, head);
     const sensitive = paths.filter((path) => matchAny(path, risk.paths) && !matchAny(path, risk.exclude));
     const deps = paths.filter((path) => matchAny(path, risk.deps));
+    sensitivePaths = sensitive;
     const sensitiveText = sensitive.length > 0 ? `敏感路径 ${sensitive.slice(0, 3).join(", ")}${sensitive.length > 3 ? ` 等 ${sensitive.length} 个` : ""}` : null;
     const depsText = deps.length > 0 ? `依赖清单变化 ${deps.slice(0, 3).join(", ")}` : null;
     if (sensitiveText) (risk.observe ? observed : confirm).push(sensitiveText);
     if (depsText) (risk.observe ? observed : approve).push(depsText);
   }
   const tier = confirm.length > 0 ? 2 : approve.length > 0 ? 1 : 0;
-  return { tier, reasons: approve, confirmReasons: confirm, observed, active: risk.active, lines: need.lines, markers: need.markers, settings: need.settings };
+  return { tier, reasons: approve, confirmReasons: confirm, observed, active: risk.active, lines: need.lines, markers: need.markers, settings: need.settings, sensitivePaths };
 }
 
 /**
@@ -323,8 +376,9 @@ function staleApproval({ root, project, branch }) {
 }
 
 /**
- * 实时拦截用：任务 Worktree 里写了实施方案、还没有授权记录时返回 true。
- * 方案按工作区判断（含未提交与未跟踪的文件），Agent 刚写完方案、还没提交时同样生效。
+ * 实时拦截用：任务 Worktree 里写了核心契约、还没有授权记录时返回 true。
+ * 方案按工作区判断（含未提交与未跟踪的文件），Agent 刚写完契约、还没提交时同样生效；
+ * 只写 plan.md、spec.md 不再触发写保护，它们在契约所在目录里始终可写。
  * 已授权后契约或验收材料再改只影响交付前的人工确认，不再冻结实施。
  */
 export function worktreePlanPending({ root, branch, project }) {
@@ -340,7 +394,11 @@ export function worktreePlanPending({ root, branch, project }) {
   const tracked = git(root, ["diff", "--name-only", "--no-renames", "-z", base.stdout.trim()]).stdout.split("\0");
   const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).stdout.split("\0");
   const settings = planSettings(project.config);
-  if (![...tracked, ...untracked].some((path) => path && matchAny(path, settings.markers))) return false;
+  const contracts = settings.markers.filter((pattern) => !pattern.endsWith("contract.md")).map((pattern) => pattern.replace(/plan\.md$/, "contract.md"));
+  const markers = [...settings.markers, ...contracts];
+  // 工作区里删掉契约、还没有授权记录时同样判 pending，避免“删了契约就绕过写保护”。
+  const deleted = deletedContracts({ root, base: base.stdout.trim(), head: "HEAD", patterns: markers });
+  if (!deleted.length && ![...tracked, ...untracked].some((path) => path && matchAny(path, markers))) return false;
   const file = join(root, acceptancePath(project, branch));
   const text = existsSync(file) ? readFileSync(file, "utf8") : null;
   const contractPath = approvalRecord(root, branch)?.contractPath;
@@ -364,9 +422,12 @@ export function planSummary({ cwd, branch }) {
   const acceptance = showBlob(root, branchCommit, rel);
   const need = assessRisk({ root, project, base, head: branchCommit });
   const paths = changedPaths(root, base, branchCommit);
-  // 核心契约与实施方案同目录；只有契约、还没写实施方案的任务也要能找到它。
-  const dirs = [...need.markers, ...paths.filter((path) => matchAny(path, contractPatterns(need.settings)))]
-    .map((path) => path.slice(0, path.lastIndexOf("/") + 1));
+  // 方案目录同时按核心契约与实施方案定位：契约已合入主分支、本分支只改 plan.md 时，方案文件照样能找全。
+  const dirs = [
+    ...need.markers,
+    ...paths.filter((path) => matchAny(path, planPatterns(need.settings))),
+    ...paths.filter((path) => matchAny(path, contractPatterns(need.settings))),
+  ].map((path) => path.slice(0, path.lastIndexOf("/") + 1));
   const planFiles = paths.filter((path) => path === rel || dirs.some((dir) => path.startsWith(dir)));
   const otherFiles = paths.filter((path) => !planFiles.includes(path));
   const contracts = planFiles.filter((path) => path.endsWith("/contract.md"));
