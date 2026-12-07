@@ -1,5 +1,5 @@
 import { userInfo } from "node:os";
-import { changedPaths, gitOk } from "../lib/git.mjs";
+import { changedPaths, gitOk, isAncestor } from "../lib/git.mjs";
 import { appendLedger, readRecord, writeRecord } from "../lib/store.mjs";
 import { loadGateProject, mainBranch } from "../lib/config.mjs";
 import {
@@ -42,6 +42,9 @@ export function reviewWaiver({ cwd, branch }) {
     throw new Error(`当前分支还没有达到评审停滞阈值，不能豁免：${current.reason}。先运行 harness verify --branch ${branch}，再运行 harness review --branch ${branch}`);
   }
   const lastReview = lastBranchReview(root, branch, mainRef);
+  if (!reviewedBefore({ root, review: lastReview, branchCommit })) {
+    throw new Error(`最近一次正式评审不在 ${branchCommit.slice(0, 10)} 的历史上（分支可能被重写或复用了分支名），不能按历史停滞豁免。请先运行 harness review --branch ${branch}`);
+  }
   return {
     root,
     branchCommit,
@@ -66,6 +69,11 @@ export function reviewGap({ root, review, branchCommit }) {
     codeFiles: files.filter((path) => !/\.(md|txt|rst|adoc)$/i.test(path)).length,
     docFiles: files.filter((path) => /\.(md|txt|rst|adoc)$/i.test(path)).length,
   };
+}
+
+/** 最近一次正式评审必须真的在当前提交的历史上，否则“停滞”不能代表这一版分支的评审结论。 */
+function reviewedBefore({ root, review, branchCommit }) {
+  return review?.reviewedCommit && isAncestor(root, review.reviewedCommit, branchCommit);
 }
 
 export function approveReviewWaiver({ cwd, branch, by = userInfo().username, note = "" }) {

@@ -15,6 +15,7 @@ import { redact } from "../lib/redact.mjs";
 import { planChunkedDiff, assertChunkCoverage, integrationDiff } from "./chunks.mjs";
 import { assertBranchRule } from "../policy/branch-name.mjs";
 import { assertRequiredEvidence } from "../verify/required.mjs";
+import { reviewWaiverState } from "./waiver.mjs";
 
 export const REVIEW_KIND = "review";
 // diff 上限可以在 review.maxDiffChars 里调整；提交说明与文件统计各自另有上限，不挤占 diff 的额度。
@@ -1034,6 +1035,19 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
 
   const branchCommit = gitOk(root, ["rev-parse", "--verify", `${branch}^{commit}`]);
   const baseCommit = gitOk(root, ["merge-base", mainRef, branchCommit]);
+  // 已由人豁免评审时不再启动评审者：豁免的语义就是这一版不再要求正式评审通过。
+  if (!exploratory) {
+    const waived = reviewWaiverState({ root, branch, branchCommit, mainCommit: gitOk(root, ["rev-parse", "--verify", `${mainRef}^{commit}`]) });
+    if (waived.usable) {
+      const error = new Error(
+        `分支 ${branch} 的独立评审已由人豁免（连续 ${waived.waiver.rejectedRounds} 轮未通过），不再启动评审；直接运行 harness merge --branch ${branch}`,
+      );
+      error.code = "review_waived";
+      error.preflight = true;
+      error.problems = [{ id: "review", code: error.code, reason: error.message }];
+      throw error;
+    }
+  }
   const existing = !exploratory && !fresh ? readRecord(root, REVIEW_KIND, branchCommit) : null;
   if (existing && !existing.ok) {
     const stall = branchReviewStall({ root, branch, mainRef, config, review: existing });

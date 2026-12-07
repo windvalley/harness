@@ -93,6 +93,12 @@ test("分支达到连续拒绝阈值后又提交新修复，可直接豁免并�
   assert.equal(status(repo).ready, true);
   assert.equal(status(repo).reviewStall, undefined);
   assert.deepEqual(ledger(repo).filter((item) => item.event === "review.waive").map((item) => item.tree), [head]);
+  // 已豁免的提交不再调用评审者；stay-reviewing 才算“豁免后仍反复评审”。
+  const promptBefore = readFileSync(promptFile, "utf8");
+  const afterWaive = review(repo, "--fresh");
+  assert.equal(afterWaive.status, 1);
+  assert.equal(afterWaive.record.code, "review_waived");
+  assert.equal(readFileSync(promptFile, "utf8"), promptBefore, "豁免后不再启动评审者");
   const merged = repo.cli("merge", "--branch", BRANCH);
   assert.equal(merged.status, 0, merged.stderr);
   assert.equal(git(repo.root, "rev-parse", "main"), head);
