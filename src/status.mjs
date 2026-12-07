@@ -4,6 +4,7 @@ import { changedPaths, gitOk, isAncestor, mainWorktreeRoot, refExists, showBlob 
 import { redact } from "./lib/redact.mjs";
 import { agentAfterConsent, humanExecutes } from "./lib/next-step.mjs";
 import { readRecord } from "./lib/store.mjs";
+import { confirmSubjects, readDecision } from "./confirm/subject.mjs";
 import { EVIDENCE_KIND } from "./verify/verify.mjs";
 import { readAttestation } from "./verify/attestation.mjs";
 import { requiredEvidenceProblems } from "./verify/required.mjs";
@@ -11,7 +12,6 @@ import { collectObligations, staleClosedObligations } from "./verify/obligation.
 import { landedIn } from "./lib/landed.mjs";
 import { REVIEW_KIND, branchReviewHistory, branchReviewStall, describeReviewStall, stalledReviewGuidance, reviewerSummary } from "./review/review.mjs";
 import { reviewWaiverState } from "./review/waiver.mjs";
-import { CONFIRM_KIND } from "./confirm/confirm.mjs";
 import { mergePushTarget, planMergeResult, reuseDecision, reviewStaleFiles } from "./merge/merge.mjs";
 import { mainWorktreeReadiness } from "./merge/main-worktree.mjs";
 import { approvalRecord, approvalState, assessRisk, formatRevisionCount, planEnforced, reapprovalGuidance, revisionSummary } from "./plan/plan.mjs";
@@ -25,10 +25,11 @@ import { assertBranchPolicy, branchRuleErrorAt } from "./policy/branch-name.mjs"
 import { resolvePolicy } from "./policy/resolve.mjs";
 import { FLAG_HITS, PITFALL_FILE, pitfallSummary } from "./pitfall/pitfall.mjs";
 
-// 确认记录绑定合并结果的 tree：快进时就是分支的 tree，三方合并时算出合并后的 tree。
-function confirmFor(root, getMergePlan) {
+// 确认记录绑定门禁内容摘要：与 confirm、merge、sync 用同一份算法，主分支前进或无关文件变化不会让确认失效。
+function confirmFor({ root, project, getMergePlan }) {
   try {
-    return readRecord(root, CONFIRM_KIND, getMergePlan().resultTree);
+    const tree = getMergePlan().resultTree;
+    return readDecision(root, confirmSubjects({ root, project, tree }).gate.key);
   } catch (error) {
     return { ok: false, reason: error.message };
   }
@@ -170,7 +171,8 @@ export function branchStatus({ cwd, branch }) {
     const { settings, openedByBranch, resultTree } = deliveryForSubmit({ project, root, branch, branchCommit });
     openingRemote = openedByBranch;
     if (openingRemote) {
-      deliveryConfirmed = readRecord(root, CONFIRM_KIND, resultTree).ok;
+      // 切换远程交付的确认与 merge 共用门禁内容摘要；提出方写的交付设置就在合并结果里。
+      deliveryConfirmed = readDecision(root, confirmSubjects({ root, project, tree: resultTree }).gate.key).ok;
       if (deliveryConfirmed) result.delivery = settings;
     }
   } catch (error) {
@@ -351,6 +353,16 @@ export function branchStatus({ cwd, branch }) {
 
   const riskBase = gitOk(root, ["merge-base", mainCommit, branchCommit]);
   const risk = assessRisk({ root, project, base: riskBase, head: branchCommit });
+  let riskConfirmed = false;
+  if (risk.confirmReasons.length > 0) {
+    try {
+      const tree = getMergePlan().resultTree;
+      riskConfirmed = readDecision(root, confirmSubjects({ root, project, tree, sensitive: risk.sensitivePaths }).risk.key).ok;
+    } catch {
+      // 无法生成合并结果或读取命中内容时按待确认处理，与 merge 的判定一致。
+      riskConfirmed = false;
+    }
+  }
   if (planEnforced(project.policy)) {
     if (risk.reasons.length === 0) {
       add("plan", "ok", `属于直接实施的范围（代码改动 ${risk.lines} 行），不需要实施授权`);
@@ -385,7 +397,7 @@ export function branchStatus({ cwd, branch }) {
 
   if (project.bootstrap) {
     // 首次接入：分支里的配置就是待确认的信任根，不论改了哪些文件都要人确认。
-    const confirms = confirmFor(root, getMergePlan);
+    const confirms = confirmFor({ root, project, getMergePlan });
     if (confirms.ok) add("gate", "ok", "首次接入的门禁配置已确认");
     else {
       add("gate", "fail", `首次接入，${when}需要人确认这份门禁配置：Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}`);
@@ -409,7 +421,7 @@ export function branchStatus({ cwd, branch }) {
   } else if (gateTouched.length === 0) {
     add("gate", "ok", "本次没有改动门禁配置与规则");
   } else {
-    const confirms = confirmFor(root, getMergePlan);
+    const confirms = confirmFor({ root, project, getMergePlan });
     const anyConfirm = confirms.ok;
     if (anyConfirm) add("gate", "ok", `门禁改动已确认（${gateTouched.length} 个文件）`);
     else {
@@ -421,7 +433,7 @@ export function branchStatus({ cwd, branch }) {
   if (risk.active) {
     if (risk.observed.length > 0) add("risk", "ok", `观察模式，命中 ${risk.observed.length} 项（不拦截）：${risk.observed.join("；")}`);
     else if (risk.confirmReasons.length === 0) add("risk", "ok", "没有命中需要人确认的风险信号");
-    else if (confirmFor(root, getMergePlan).ok) add("risk", "ok", `风险改动已确认（${risk.confirmReasons.join("；")}）`);
+    else if (riskConfirmed) add("risk", "ok", `风险改动已确认（${risk.confirmReasons.join("；")}）`);
     else {
       add("risk", "fail", `${risk.confirmReasons.join("；")}，${when}需要人工确认：Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}`);
       block("risk_unconfirmed", "风险改动待确认");

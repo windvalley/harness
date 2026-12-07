@@ -649,7 +649,7 @@ async function cmdConfirm(argv) {
     return 0;
   }
   const { summary } = approveConfirm({ cwd: process.cwd(), branch: values.branch, note: values.note ?? "" });
-  print(`已确认合并结果 tree ${summary.resultTree.slice(0, 12)}，涉及门禁文件 ${summary.gateTouched.length} 个。`);
+  print(`已确认门禁内容 ${summary.subjects.gate.key.slice(0, 17)}，涉及门禁文件 ${summary.gateTouched.length} 个${summary.risk.confirm.length > 0 ? `；风险确认绑定 ${summary.subjects.risk.hits.length} 个敏感路径` : ""}。`);
   return 0;
 }
 

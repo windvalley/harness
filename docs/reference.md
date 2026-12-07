@@ -71,7 +71,7 @@ Agent 调用工具 ----> [1] 实时拦截：读写文件、执行命令之前按
 - 配置一律从主分支的 git 对象读取：任务分支里改过的规则与检查不影响它自己的判定，合入主分支后才生效。
 - 代码不放在项目里：项目只入库一个入口 `.harness/bin/harness`，它锁定版本号并转发到 `~/.local/share/harness/versions/<版本>/`。
   版本目录带内容哈希清单，`harness doctor` 会校验它没有被就地改写。
-- 改配置、规则、入口或钩子的分支，交付前（`merge` 或 `submit`）必须由人确认；确认绑定合并结果的 tree，内容一变就要重新确认。
+- 改配置、规则、入口或钩子的分支，交付前（`merge` 或 `submit`）必须由人确认；确认绑定门禁内容摘要（门禁文件内容、交付设置与风险/方案配置），命中的敏感路径另有一份按内容绑定的风险确认。
 - 证据、评审与确认都用本机密钥做 HMAC 签名，记录被改动、密钥已轮换或丢失都能识别出来，并提示该重跑哪一步。
 
 首次接入时主分支上还没有配置，没有信任根可用。
@@ -105,7 +105,7 @@ Agent 调用工具 ----> [1] 实时拦截：读写文件、执行命令之前按
 
 | 场景 | 预览方式 | 写入命令 | 人的决定 | 执行主体 | 授权绑定对象 | 现有保障 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 门禁或高风险改动确认 | `harness confirm --branch <分支>` | `harness confirm --branch <分支> --yes` | 需要人核对并确认 | 人 | 合并结果 tree，结果变化后确认失效 | `confirm-human-only` 实时拦截 Agent；确认记录签名并绑定 tree |
+| 门禁或高风险改动确认 | `harness confirm --branch <分支>` | `harness confirm --branch <分支> --yes` | 需要人核对并确认 | 人 | 门禁文件内容、交付设置与风险/方案配置的摘要；命中的敏感路径内容另有一份风险确认 | `confirm-human-only` 实时拦截 Agent；确认记录签名并绑定内容摘要 |
 | 普通实施授权 | `harness approve --branch <分支>` | `harness approve --branch <分支> --yes --note "<用户原话>"` | 需要人在对话中明确同意实施 | Agent | 用户原话、验收清单；有核心契约时同时绑定契约 | 授权记录签名并绑定内容哈希；普通 `approve --yes` 不被人工规则拦截 |
 | 全部阶段授权 | `harness approve --branch <分支> --stages <阶段文件>` | `harness approve --branch <分支> --yes --note "<用户原话>" --stages <阶段文件> [--stage <阶段>]` | 需要人在对话中明确同意覆盖全部阶段 | Agent | 用户原话、阶段文件和全部阶段清单及契约 | 方案级授权记录签名并绑定全部阶段材料，材料变化后失效 |
 | 后续阶段派生授权 | `harness approve --branch <新分支> --from-stages <阶段文件> --stage <阶段>` | `harness approve --branch <新分支> --yes --from-stages <阶段文件> --stage <阶段>` | 不需要新决定，继承有效方案级授权 | Agent | 已有方案级授权、本阶段清单和契约 | 派生时核对阶段材料与前序阶段；普通 `approve --yes` 不被人工规则拦截 |
@@ -232,7 +232,7 @@ cd <项目>
 node ~/github/harness/bin/harness.mjs sync                                    # 快进本地主分支，沿用接入时的确认
 ```
 
-`sync` 发现目标 tree 和确认时一致，就沿用这条确认导入配置；之后的任务都走 PR/MR。
+`sync` 发现目标提交的门禁内容摘要与确认时一致，就沿用这条确认导入配置；之后的任务都走 PR/MR。
 远程不叫 `origin` 时，`sync` 加 `--remote <远程名>`，并与接入提交里的配置核对。
 
 提交信息要符合默认的提交规范：标题之后空一行，每行一条 `- ` 开头的要点。
@@ -463,7 +463,7 @@ timeout = 10
 
 Agent 开始任务前先判断分级，规则写在 `.harness/rules/core.md`，要点同时写进了 `AGENTS.md` 的托管块：
 
-- 直接实施：小优化、小迭代或缺陷修复，不改库表与迁移，不改对外接口契约与数据兼容性，代码改动不超过 `intent.plan.maxLines`（默认 500 行，测试、文档与锁文件不计）。
+- 直接实施：小优化、小迭代或缺陷修复，不改库表与迁移，不改对外接口契约与数据兼容性，没有新增、修改或删除核心契约 `contract.md`，代码改动不超过 `intent.plan.maxLines`（默认 500 行，测试、文档与锁文件不计；纯空白调整与原样改名不计）。
 - 先方案后实施：其余任务，以及拿不准的任务。
 
 两类实施任务都要先写验收清单。
@@ -502,11 +502,12 @@ Agent 开始任务前先判断分级，规则写在 `.harness/rules/core.md`，�
 
 `plan-first` 预设给“停下等授权”加了兜底，不再只靠 Agent 自觉：
 
-- 任务分支写了实施方案（默认 `docs/changes/*/plan.md`，包括还没提交的）、还没有授权记录时，Agent 只能写 `docs/changes/` 与 `.harness/acceptance/` 下的文件，写测试和代码会被拦截。
+- 任务分支写了核心授权契约（默认 `docs/changes/*/contract.md`，包括还没提交的；删除或改名既有契约同样算）、还没有授权记录时，Agent 只能写 `docs/changes/` 与 `.harness/acceptance/` 下的文件，写测试和代码会被拦截。
+  只写实施方案或行为说明不触发这条写保护。
 - 你表达开始实施的意思后，Agent 运行 `harness approve --branch <分支> --yes --note "<你的原话>"` 记下授权，再开始写测试和代码。
   `--note` 必须照录你的原话，不写不予记录。写入前会按名字遮盖凭据值（`token=`、`--password` 这类写法），授权措辞原样保留；
   记录、账本与 PR/MR 描述里看到的都是遮盖后的内容，不要把凭据写进原话。
-- 合并时，写了实施方案、改了库表相关文件或代码改动超过阈值的分支，必须有授权记录，否则报 `plan_unapproved`；没写方案就直接做了大改动的分支在这里被拦下。
+- 合并时，写了核心契约（含删除或改名）、改了库表相关文件或代码改动超过阈值的分支，必须有授权记录，否则报 `plan_unapproved`；没写契约就直接做了大改动的分支在这里被拦下。
   已经有授权记录、只是授权材料在授权后改过的分支报 `plan_reconfirm`：实施可以继续，交付前由人确认新内容。
 - 合并输出、`harness status` 与 `harness approve --branch <分支>` 的摘要都会显示记录下来的原话，你可以随时核对 Agent 是否真的得到了你的同意。
   每次授权另外在账本里留下原话与验收清单指纹，记录被下一次授权覆盖后仍可回溯；展示时同样会再遮一次凭据。
@@ -547,7 +548,7 @@ Agent 开始任务前先判断分级，规则写在 `.harness/rules/core.md`，�
 
 | 信号 | 要求 | 来源 |
 | --- | --- | --- |
-| 写了实施方案 | 实施授权 | `intent.plan.markers` |
+| 写了核心契约 | 实施授权 | `intent.plan.markers` |
 | 改了库表相关文件 | 实施授权 | `intent.plan.triggers` |
 | 代码改动超过阈值 | 实施授权 | `intent.plan.maxLines` |
 | 依赖清单变化 | 实施授权 | `risk.deps` |
@@ -810,7 +811,7 @@ harness merge  --branch feature/login   # 本地交付：核对证据与评审�
 - 主分支在评审之后改了本分支也改过的文件时，`merge` 以 `review_stale` 拒绝，`status` 也会报出来；在任务分支上 `git merge main` 并提交，再重新 verify、review。
 - `merge --dry-run` 只做核对，不更新主分支。
 - `merge`、`submit` 与 `sync` 共用一把合并锁，串行写入主分支。锁被占用时命令在 `merge.lockWaitSeconds`（默认 120 秒）内自动重试，超时后以 `merge_locked` 拒绝，重新运行即可。
-- 核对期间主分支被不经过合并锁的操作推进时，`merge` 按新基线自动重放一次核对，确认记录仍按新的合并结果 tree 核对；连续前进才以 `main_moved` 拒绝，重新运行即可复用已有证据。
+- 核对期间主分支被不经过合并锁的操作推进时，`merge` 按新基线自动重放一次核对，确认记录按新的合并结果里的门禁内容摘要核对；连续前进才以 `main_moved` 拒绝，重新运行即可复用已有证据。
 - 配置了 `phase: "post-merge"` 的检查不阻塞合并前门禁；本地合入后，或远程平台合入并 `sync` 后，按 `howToVerify` 执行并用 `attest` 登记。`status` 与收尾检查会跟踪到合并后验收完成。
   跟踪靠合入时写下的义务记录，不靠分支当前顶端的证据：
   - 义务按“检查 ID + 合入时的分支顶端”各一条，本地在 `merge` 更新主分支之前写，远程在 `submit` 时写；分支顶端已包含在主分支里即到期，没到期的不算待办。
@@ -1321,7 +1322,8 @@ Agent 运行 `harness confirm --branch <分支>` 并展示只读摘要：涉及�
 人确认无误后，在自己的终端运行 `harness confirm --branch <分支> --yes`，可以加 `--note <说明>`。
 对话里的“同意”不能替代这条人工命令。
 确认只在账本里记下这一次确认，不会合并，主分支上也不会出现新提交；告诉 Agent 已确认后，由它按交付方式继续：本地交付完成已获授权的本地合并，远程交付提交 PR/MR。
-确认绑定合并结果的 tree：分支再提交，或者主分支前进让合并结果变了，都要重新确认。
+确认绑定门禁内容摘要：门禁文件内容、交付设置与风险/方案配置任一变化才需要重新确认；分支只改业务代码或验收清单、主分支在无关目录前进，都继续复用已有确认。
+命中的敏感路径另有一份风险确认，绑定这些路径在合并结果里的内容。
 
 ### 交付方式：本地与远程
 
@@ -1410,7 +1412,7 @@ Agent 运行 `harness confirm --branch <分支>` 并展示只读摘要：涉及�
 `harness sync` 把本地主分支快进到远程主分支：
 
 - 本地主分支有远程没有的提交时以 `not_fast_forward` 拒绝，不改写历史。
-- 远程带来门禁改动、交付设置有变化或处于首次接入时，要求有绑定目标 tree 的人工确认，命令是 `harness confirm --branch <远程>/<主分支>`；判定按同步前的配置，目标提交关掉 `confirmOnGateChange` 也不例外。
+- 远程带来门禁改动、交付设置有变化或处于首次接入时，要求有绑定目标提交门禁内容摘要的人工确认，命令是 `harness confirm --branch <远程>/<主分支>`；判定按同步前的配置，目标提交关掉 `confirmOnGateChange` 也不例外。
 - 目标提交锁定的 harness 版本本机没装时，在更新之前以 `version_missing` 拒绝，给出由人执行的 `install --version`。
   `.harness/VERSION` 与入口 shim 锁定的版本不一致时以 `version_mismatch` 拒绝；`.harness/VERSION` 本身也是门禁文件，改它要人确认。
 - 配置与基线取自同一个本地主分支提交：读配置之后主分支被别的合并推进时以 `main_moved` 拒绝，不按旧配置判断新基线；锁被另一个交付命令占用时在 `merge.lockWaitSeconds` 内等待。
@@ -1549,7 +1551,7 @@ Agent 做到一半、门禁没有拒绝也没有遇到阻塞，自己结束了�
 | 分支现状 | 结果 |
 | --- | --- |
 | 已合入主分支（远程交付已提交 PR/MR 且记录对应分支顶端） | 放行 |
-| 只写了方案与验收清单、还没有实施授权；或报 `plan_unapproved` | 放行：等用户同意实施 |
+| 只写了方案目录与验收清单、还没有实施授权；或报 `plan_unapproved` | 放行：等用户同意实施 |
 | 报 `plan_reconfirm`：已授权但材料改过 | 放行并提示用户在交付前确认；实施不冻结 |
 | 只差人工确认门禁改动、首次接入确认，或主 Worktree 未就绪 | 放行：要人来做，汇报里说明 |
 | 未解除的上报绑定该分支、可信提交 SHA 和当前待验收义务快照 | 放行：已经把决定交给人；有新提交、义务集合变化、已 `resolved` 或旧记录缺少 HEAD 时不适用 |
@@ -1728,9 +1730,9 @@ node "$harness_source/bin/harness.mjs" install --recover --abandon   # 不改项
 | `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端”；`consecutiveRejects` 默认 `6`，同一分支连续多少轮未通过后停止自动重试、交给人决定；写错时回退默认值 |
 | `intent.mode` | `checklist` | 验收清单：`checklist` 有则核对，`required` 没有不能合并，`off` 不提示 |
 | `intent.dir` | `acceptance` | 清单目录，位于 `.harness/` 下 |
-| `intent.plan.maxLines` | `500` | 直接实施的代码改动上限，按新增加删除的行数算 |
+| `intent.plan.maxLines` | `500` | 直接实施的代码改动上限，按新增加删除的行数算；纯空白调整与原样改名不计 |
 | `intent.plan.stages` | `docs/changes/*/stages.json` | 多阶段方案的阶段文件 glob；`approve --stages` 与 `--from-stages` 只接受匹配它的文件 |
-| `intent.plan.markers` | `docs/changes/*/plan.md` | 实施方案文件；分支里出现它就按先方案后实施处理 |
+| `intent.plan.markers` | `docs/changes/*/contract.md` | 核心授权契约；分支里写、改或删除它就按先方案后实施处理。只写 `plan.md` 不触发 |
 | `intent.plan.triggers` | `**/migrations/**`、`**/*.sql` | 库表相关文件，改了就需要实施授权 |
 | `intent.plan.exclude` | 测试、文档、锁文件与 `.harness/` | 不计入代码改动行数的文件；写了这一项会整个替换默认列表 |
 | `risk.paths` | 新项目由 `init` 写入 CI 与部署文件，没有这一项则不启用 | 敏感路径 glob；分支改动命中任何一个，合并或提交前要人确认（`risk_unconfirmed`），不受 `plan-first` 与 `confirmOnGateChange` 影响，见“风险分级” |
@@ -2059,7 +2061,7 @@ harness 内置 16 个用例（`assets/golden/builtin.json`），覆盖预设规�
 | `secrets` | 禁止读取、写入或用命令外发私钥、凭据文件与证据密钥；`.env` 这类开发环境的环境文件不拦，同名 `.example` 文件放行 |
 | `git-safety` | 拦截递归删除、丢弃改动、强制删除 Worktree、删除分支、强推、`stash`、`--no-verify`，以及在主分支上合并、变基、重置和绕过合并工具写主分支 |
 | `gate-self` | 保护执行器入口与绕过开关，轮换密钥与人工确认只能由人执行；规则与配置本身允许修改，合并前由人确认 |
-| `plan-first` | 先方案后实施：没有实施授权记录时 Agent 只能写方案文件，大改动合并前必须有授权记录；你在对话里同意后由 Agent 照录原话记录 |
+| `plan-first` | 先方案后实施：没有实施授权记录时 Agent 只能写方案文件，写了核心契约或大改动合并前必须有授权记录；你在对话里同意后由 Agent 照录原话记录 |
 | `main-worktree` | 新项目 `init` 默认启用：主 Worktree 只用来合并，改动、切分支与提交都放在 Linked Worktree；已有项目升级不自动开启 |
 
 `secrets`、`git-safety`、`gate-self`、`main-worktree`、`plan-first` 由新项目的 `init` 写进 `presets`。
@@ -2576,7 +2578,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
   删除前只停得掉项目在 `worktree.cleanup` 里写明的服务与数据库。
   当前由用户授权安全清理，Agent 在执行前和关联清理命令后逐项复查，异常对象自动保留，见[授权与执行矩阵](#授权与执行矩阵)。
 - 任务分级与先红后绿的判断仍由 Agent 做出，门禁只兜底可以机械判定的部分：
-  写了方案的任务在记录授权前改不了代码，超过阈值或改了库表的分支没有授权记录合不进去。
+  写了核心契约的任务在记录授权前改不了代码，超过阈值或改了库表的分支没有授权记录合不进去。
   授权记录由 Agent 写入，门禁能保证它存在、照录了原话并且清单没有再改，但无法核实你是否真的说过这句话，要靠你在合并输出或 `harness status` 里核对。
   Agent 把大任务误判成直接实施时，要到合并才会被拦下。
   测试是否先于实现失败过，配置了 `testFirst` 的项目由 harness 复算（还原实现后测试必须失败），改动行是否被测试执行过，配置了 `coverage` 的项目按报告核对，见“测试证据：先红后绿与改动行覆盖率”。
@@ -2614,7 +2616,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | `evidence_scope_mismatch` | 必需检查的 `when` 没命中当前改动，报告不会进入对应阶段的计划；先核对被测实现、测试、夹具和配置路径，不反复登记无效报告 |
 | `acceptance:post-merge` | 清单写了合并后条目但本次改动没有命中任何 `post-merge` 检查；按报错给出的三条路径处理。门禁检查配置只从主分支读取，改在任务分支不会生效；已有义务时删除章节也不会取消义务 |
 | `分支不存在` | 传错了分支名（常见是把验收清单文件名当成分支名）；报错会列出相近的本地分支，先用 `git branch` 或 `git worktree list` 核对 |
-| 写代码时被 `plan-before-code` 拦截 | 任务分支里有实施方案但还没有授权记录；用户还没同意就停下等，已经同意就按上一条记录；只是借用了 `docs/changes/` 下的旧方案时，把它移出这次改动 |
+| 写代码时被 `plan-before-code` 拦截 | 任务分支里有核心契约但还没有授权记录；用户还没同意就停下等，已经同意就按上一条记录；只是借用了 `docs/changes/` 下的旧方案时，把它移出这次改动 |
 | Claude Code 提示 `Stop hook error occurred` | 收尾检查拦下了结束：Claude Code 把所有拦下结束的 `Stop` 钩子都这样提示，原因在 `Stop hook feedback` 里，Agent 会按它接着做，不是门禁出错 |
 | `review_missing` 或 `review_blocked` | 运行 `harness review`；被拒时按发现修复，提交后重新 verify、review |
 | `没有评审者给出结论` | 本机评审者都不可用或都失败了，错误里逐条列出原因；`harness reviewer list` 查看，`harness reviewer set` 补全，`harness reviewer test <名称>` 确认能用 |

@@ -20,7 +20,7 @@
 
 <script src="assets/docs.js?v=acdbbf2b96" defer></script>
 </head>
-<body data-page="principles" data-index="e46339f9f9">
+<body data-page="principles" data-index="71f0a392a4">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -269,7 +269,7 @@
           <text class="d-tag" x="62" y="180" text-anchor="middle">绑定核心契约</text>
           <text class="d-tag" x="332" y="180" text-anchor="middle">绑定分支提交</text>
           <text class="d-tag" x="455" y="180" text-anchor="middle">绑定分支提交</text>
-          <text class="d-tag" x="580" y="180" text-anchor="middle">绑定合并结果 tree</text>
+          <text class="d-tag" x="580" y="180" text-anchor="middle">确认绑定门禁内容</text>
           <text class="d-tag" x="707" y="180" text-anchor="middle">令牌绑定新旧提交</text>
           <text class="d-l" x="10" y="216">远程交付：前面的步骤相同，merge 换成 submit</text>
           <rect class="d-box accent" x="180" y="228" width="130" height="50" rx="8"/>
@@ -323,7 +323,7 @@
     <ul>
       <li><strong>verify</strong> 在固定检出里检出分支提交，只验证已提交的内容；工作区里没提交的改动不算。</li>
       <li><strong>review</strong> 要求先有通过的验证证据，评审结论同样绑定分支提交。</li>
-      <li><strong>confirm</strong> 只在改动涉及门禁本身（配置、规则、入口、钩子）时需要，绑定的是合并结果的 tree。</li>
+      <li><strong>confirm</strong> 只在改动涉及门禁本身（配置、规则、入口、钩子）时需要，绑定的是门禁文件内容与交付设置的摘要；命中的敏感路径另有按内容绑定的风险确认。</li>
       <li><strong>merge</strong> 发现没有证据、主分支的新改动波及某些检查，或检查配置变了时，会自己重跑需要的检查；评审不会自动重做，主分支在评审之后改了本分支也改过的文件时评审作废。</li>
     </ul>
 
@@ -412,10 +412,10 @@
     </div>
     <p>默认启用的 <code>plan-first</code> 预设把“停下等授权”变成门禁：</p>
     <ul>
-      <li>任务分支写了实施方案（默认 <code>docs/changes/*/plan.md</code>）、还没有授权记录时，Agent 只能写方案与验收清单，写测试和代码会被拦截。</li>
+      <li>任务分支写了核心授权契约（默认 <code>docs/changes/*/contract.md</code>，删除或改名既有契约同样算）、还没有授权记录时，Agent 只能写方案与验收清单，写测试和代码会被拦截；只写实施方案不触发。</li>
       <li>你在对话里说“开始实施”之类的话就是授权，不需要执行命令。Agent 会运行 <code>harness approve --branch &lt;分支&gt; --yes --note "&lt;你的原话&gt;"</code> 照录原话；方案目录里没有 <code>contract.md</code> 时不能记录。</li>
       <li>授权只绑定核心契约。契约范围内，Agent 按实施中的实际情况修订验收清单与方案，不再停下等你确认；合并输出、交接视图与 PR/MR 描述附上以授权时提交为基线机械生成的修订摘要，独立评审据契约核对修订有没有越界。改变目标、放宽验收底线或扩大权限要先改契约，但实施不因此冻结：Agent 继续做并写明差异，交付前由你针对最终内容一次性确认。</li>
-      <li>写了方案、改了库表相关文件或代码改动超过阈值的分支，没有授权记录不能合并（<code>plan_unapproved</code>）；已授权但契约或清单在实施中改过的，交付前由人确认新内容（<code>plan_reconfirm</code>），实施不因此停下。</li>
+      <li>写了核心契约、改了库表相关文件或代码改动超过阈值的分支，没有授权记录不能合并（<code>plan_unapproved</code>）；已授权但契约或清单在实施中改过的，交付前由人确认新内容（<code>plan_reconfirm</code>），实施不因此停下。</li>
       <li>合并输出与 <code>harness status</code> 会显示记录下来的原话，你可以随时核对。</li>
       <li>一个分支交付不完的需求可以写成多阶段方案：方案目录里的 <code>stages.json</code> 按顺序列出阶段。你同意授权覆盖全部阶段时，Agent 用 <code>approve --stages</code> 记下方案级授权；一个阶段合并后，收尾检查提示下一阶段，Agent 用 <code>approve --from-stages</code> 照搬你的原话为新分支记录授权。阶段文件或某个阶段的核心契约改了，相关授权标记为交付前待确认，实施照常继续，交付前由你确认新内容。</li>
     </ul>

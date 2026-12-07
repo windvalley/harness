@@ -77,7 +77,7 @@ describe("合并门禁", () => {
     assert.match(refused.stderr, /gate_change_unconfirmed/);
     assert.match(refused.stderr, /\.harness\/bin\/harness/);
   });
-  test("确认绑定合并结果，内容再变即失效", () => {
+  test("确认绑定门禁内容，门禁文件再变即失效", () => {
     const repo = setup();
     repo.branch("task/gate", {
       "a.txt": "a\n",

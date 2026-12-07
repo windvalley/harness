@@ -2,10 +2,10 @@ import { DEFAULT_LOCK_WAIT_SECONDS, PROJECT_DIR, deliveryAt, deliveryChange, del
 import { matchAny } from "../lib/glob.mjs";
 import { agentContinues, humanExecutes } from "../lib/next-step.mjs";
 import { changedPaths, git, gitOk, isAncestor, mainWorktreeRoot, resolveCommit, run } from "../lib/git.mjs";
-import { appendLedger, readRecord } from "../lib/store.mjs";
+import { appendLedger } from "../lib/store.mjs";
 import { MergeError, acquireLock, afterMainUpdate, advanceMain, describeChange, ensureMainReady } from "../merge/merge.mjs";
 import { ensureHooksPath } from "../install/install.mjs";
-import { CONFIRM_KIND } from "../confirm/confirm.mjs";
+import { confirmSubjects, readDecision } from "../confirm/subject.mjs";
 import { divergedGuidance, fetchRemoteMain, pinnedVersionAt } from "./remote.mjs";
 import { packageVersion } from "../install/managed.mjs";
 import { listVersions, verifyVersion } from "../install/install.mjs";
@@ -36,7 +36,7 @@ function planSync({ root, remote, mainRef, local, mode }) {
   return { relay, target, local, upToDate: false };
 }
 
-/** 同步要看门禁改动、交付设置变化与版本锁定，确认记录绑定目标 tree，与 confirm 的算法一致。 */
+/** 同步要看门禁改动、交付设置变化与版本锁定，确认记录绑定目标提交的门禁内容摘要，与 confirm 的算法一致。 */
 function syncConfirmRequired({ project, root, remote, local, target }) {
   const before = deliverySettings(project.config);
   let after = before;
@@ -62,10 +62,10 @@ function syncConfirmRequired({ project, root, remote, local, target }) {
   };
 }
 
-function readConfirm({ root, tree }) {
-  const record = readRecord(root, CONFIRM_KIND, tree);
-  if (!record.ok) return { ok: false, reason: record.reason };
-  return record.record.decision === "approve" ? { ok: true, record: record.record } : { ok: false, reason: `确认记录的决定是 ${record.record.decision}` };
+function readConfirm({ root, project, target }) {
+  // 同步是快进到目标提交，目标提交的 tree 就是同步后的合并结果。
+  const tree = gitOk(root, ["rev-parse", "--verify", `${target}^{tree}`]);
+  return readDecision(root, confirmSubjects({ root, project, tree }).gate.key);
 }
 
 /**
@@ -117,7 +117,7 @@ export async function syncTask({ cwd, remote: requestedRemote = null, log = cons
   const targetTree = gitOk(root, ["rev-parse", "--verify", `${target}^{tree}`]);
 
   if (gate.required) {
-    const confirm = readConfirm({ root, tree: targetTree });
+    const confirm = readConfirm({ root, project, target });
     if (!confirm.ok) {
       const reason = gate.bootstrap
         ? "主分支上还没有门禁配置，这次同步会把它变成信任根，需要人在同步前确认一次。"
