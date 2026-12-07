@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import { strict as assert } from "node:assert";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { CONFIG, git, writeReview } from "./helpers.mjs";
@@ -17,12 +17,16 @@ async function waitForFile(file, timeoutMs = 10_000) {
 }
 
 /** 起一个子进程并收集输出，用于并发场景。 */
-function run(args, { cwd, env }) {
+function run(args, { cwd, env, onStderr }) {
   const child = spawn(args[0], args.slice(1), { cwd, env });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.on("data", (chunk) => (stderr += chunk));
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    onStderr?.(stderr);
+  });
   const done = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr })));
   return { child, done };
 }
@@ -49,30 +53,21 @@ describe("合并锁等待", () => {
     writeReview(repo, head, "approve");
 
     const lock = join(repo.env.HARNESS_DATA_DIR, "merge.lock");
-    const ready = join(dirname(repo.root), "holder-ready");
-    const holder = holdLock(
-      `
-      const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      mkdirSync(process.env.LOCK_DIR, { recursive: true });
-      writeFileSync(process.env.LOCK_FILE, process.pid + "\\n");
-      writeFileSync(process.env.LOCK_READY, "");
-      await wait(600);
-      rmSync(process.env.LOCK_FILE, { force: true });
-      await wait(1000);
-      `,
-      { ...process.env, ...repo.env, LOCK_DIR: repo.env.HARNESS_DATA_DIR, LOCK_FILE: lock, LOCK_READY: ready },
-    );
-    try {
-      await waitForFile(ready);
-      const merged = repo.cli("merge", "--branch", "task/a");
-      assert.equal(merged.status, 0, merged.stderr);
-      assert.match(merged.stderr, /另一个合并正在进行/);
-      assert.match(merged.stderr, /最多再等/);
-    } finally {
-      holder.child.kill();
-      await holder.done;
-    }
+    writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
+    let held = true;
+    const merge = run([join(repo.root, ".harness/bin/harness"), "merge", "--branch", "task/a"], {
+      cwd: repo.root,
+      env: { ...process.env, ...repo.env },
+      onStderr(stderr) {
+        if (!held || !/另一个合并正在进行.*最多再等/.test(stderr)) return;
+        rmSync(lock);
+        held = false;
+      },
+    });
+    const merged = await merge.done;
+    assert.equal(merged.code, 0, merged.stderr);
+    assert.match(merged.stderr, /另一个合并正在进行/);
+    assert.match(merged.stderr, /最多再等/);
   });
 
   test("等待上限到了仍被占用时拒绝，不再无限等下去", async () => {
