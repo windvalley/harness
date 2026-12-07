@@ -203,7 +203,7 @@ export function conformance({ cwd = process.cwd() } = {}) {
 }
 
 export function formatConformance(report) {
-  const lines = [report.ok ? "L3 结构性判据全部通过" : "L3 判据存在问题"];
+  const lines = [report.ok ? "判据没有失败项" : "判据存在问题"];
   const text = { pass: "已达成", pending: "待验证", fail: "有问题" };
   for (const layer of report.layers) {
     lines.push(`${layer.label}: ${text[layer.status]}`);

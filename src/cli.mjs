@@ -88,7 +88,7 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
 
 体检与度量
   doctor  [--check-remote] [--json]                  安装、接入与待恢复事务自检；指定时只读查询远程仓库的 PR/MR
-  conformance                                        检查 L3 判据
+  conformance                                        检查配置、行为与稳定性判据
   metrics  [--all] [--days <n>] [--json]             按周度量；--all 汇总已登记项目，可选 7、30、90 天
            [--capture-health]                        显式记录一次当前配置与健康快照，供历史趋势使用
   golden   [--worktree]                              重放黄金任务；--worktree 按工作区配置而不是主分支

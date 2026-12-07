@@ -453,7 +453,7 @@ describe("度量", () => {
   });
 });
 
-describe("L3 判据", () => {
+describe("conformance 判据", () => {
   test("conformance 逐项输出，样本不足的项标 PEND", () => {
     const repo = setup();
     const result = repo.cli("conformance");

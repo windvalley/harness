@@ -2526,7 +2526,7 @@ Agent 应以实际门禁与交付输出为准，不能因通知失败重复执�
 | `check --kind <shell\|write\|read\|search\|commit> ...` | 手工判定一次调用：`shell` 用 `--command <命令>`，其余用 `--path <路径>`，可加 `--content`、`--glob`，以及 `--on-main`、`--linked-worktree`、`--ignored` 指定位置 |
 | `golden [--worktree]` | 重放黄金任务 |
 | `metrics [--all] [--days <n>] [--json] [--capture-health]` | 按周统计单项目或已登记项目；跨项目窗口可选 7、30、90 天，显式采样时记录配置与健康历史 |
-| `conformance` | 按“配置就位、行为已验证、运行稳定”三层逐项判定 L3 判据，缺证据的项标 `PEND`，不计为完成：行为层看自动检查能否执行、策略判定、黄金任务最近一次结果与客户端链路是否实测；稳定层要求受控合并至少 20 次、合并后验证失败率不超过 5%，且黄金任务最近一次全部通过 |
+| `conformance` | 按“配置就位、行为已验证、运行稳定”三层逐项判定，缺证据的项标 `PEND`，不计为完成：行为层看自动检查能否执行、策略判定、黄金任务最近一次结果与客户端链路是否实测；稳定层要求受控合并至少 20 次、合并后验证失败率不超过 5%，且黄金任务最近一次全部通过 |
 | `dashboard [--days <n>] [--port <端口>] [--no-open] [--capture-health]` | 按需启动本机只读 Dashboard，显示项目、趋势和需要关注的提示；可选显式健康采样 |
 | `projects list [--json]`、`projects add <路径>`、`projects rebind <项目ID> <新路径>` | 列出、登记或重新绑定本机观测项目；同一 common dir 的 Worktree 只算一个项目 |
 | `key status`、`key rotate [--yes]` | 查看证据密钥；轮换由人执行 |
