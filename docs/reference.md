@@ -2455,7 +2455,7 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 - `wecom` 向企业微信群机器人发送 Markdown 消息，`feishu` 向飞书自定义机器人发送纯文本消息，二者使用 `webhook` 字段。
 - 通用 `webhook` 使用 `url` 字段，将 `title`、`text`、`kind`、`project`、`branch`、`session`、`at` 以及能确定来源时的 `client` 作为 JSON 对象 POST 给接收端。
 - `client` 是客户端的稳定标识，例如 `claude`、`codex`、`dsh` 或 `antigravity`。
-  Stop Hook 通知会填充该字段；合并和提交命令没有可靠的客户端上下文时省略该字段。
+  Stop Hook 与提问通知会填充该字段；合并和提交命令没有可靠的客户端上下文时省略该字段。
 - `at` 使用发送进程所在机器的本地时区，以带时区偏移的 ISO 8601 格式记录，例如 `2026-12-06T19:36:50.740+08:00`。
 - 把 `enabled` 设为 `false` 可以关闭通知，省略时默认为开启。
 - `HARNESS_NOTIFY=off` 可以临时关闭当前进程的所有通知，也可以设置在客户端的运行环境中。
@@ -2467,6 +2467,7 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 
 | 触发时刻 | `kind` | 内容 |
 | --- | --- | --- |
+| Agent 调用提问工具，等待用户回答 | `question` | 问题正文与可选答案；同一会话里内容相同的问题只发一次 |
 | Stop 放行且有新的待人工提示 | `waiting` | 例如方案待实施授权、门禁改动待确认、有效上报待答复 |
 | 相同进展反复拦截，达到 `stop.idleBlocks` 后放行 | `stalled` | 尚未完成的欠项及待人工事项 |
 | `harness merge` 实际完成本地合并以及已配置的推送 | `delivered` | 主分支、提交短 SHA、推送结果 |
@@ -2475,6 +2476,9 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 
 Stop 通知在 Claude Code、Codex、DeepSeek Harness 和 Antigravity 的收尾检查入口接入。
 Agent 仍能自行继续的拦截决定不会触发通知，同一会话重复出现相同提示时使用原有的收尾状态抑制重复发送。
+提问通知走实时拦截入口：提问工具返回前回合没有结束，Stop 钩子不会触发，所以实时拦截放行后在同一条路径上识别提问。
+识别只认工具名带提问含义（例如 `AskUserQuestion`、`request_user_input`，或 MCP 工具名里的 `ask`、`question`、`clarify`）且载荷带问题正文的调用，识别不出来的一律不发。
+Claude Code 的实时拦截匹配范围因此包含 `AskUserQuestion` 与 `mcp__.*`；`--take-over` 接管时同样只影响 harness 自己的条目。
 同一次放行的多个分支合为一条消息，独立会话各自发送。
 远程交付已就绪后等待平台合并、重复提交同一已就绪目标，以及 `merge --dry-run` 均不触发通知。
 客户端异常退出而未执行 Stop 钩子时可能漏掉待人工提醒。

@@ -4,7 +4,7 @@
 // agent/turn-stopping 在一轮即将结束时依次调用：收尾检查要 Agent 接着做时用 agent.steer 送一条消息，这一轮就不会结束。
 // 插件只做转发：按会话所在仓库的入口锁定的版本导入那个版本的门禁代码，与 Claude Code、Codex 经入口执行的版本一致。
 // 这份文件会被之后运行的更新版本的 harness 覆盖，保持精简：拦截只依赖各版本都有的 guard 与 dsh 两个导出，
-// 收尾检查依赖 0.9.4 起才有的 src/stop/stop.mjs，锁定的版本没有它时跳过。
+// 收尾检查依赖 0.9.4 起才有的 src/stop/stop.mjs，提问通知依赖 0.32 起才有的 src/notify/question.mjs；锁定的版本没有对应文件时跳过。
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -109,6 +109,16 @@ async function decide(ctx, exec) {
       .filter(Boolean).join("\n");
   }
   if (outcome.decision === "error") return `门禁无法加载项目配置: ${outcome.message}`;
+  // 提问通知自 0.32 起提供；旧版本没有这个模块时跳过，不影响放行。
+  const questionEntry = join(found.dir, "src", "notify", "question.mjs");
+  if (existsSync(questionEntry)) {
+    try {
+      const { notifyQuestion } = await import(pathToFileURL(questionEntry).href);
+      await notifyQuestion({ adapter: dsh, payload, cwd: found.cwd, session: payload.session_id });
+    } catch {
+      // 通知尽力而为，失败不影响这次工具调用。
+    }
+  }
   return null;
 }
 

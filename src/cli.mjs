@@ -42,6 +42,7 @@ import { branchStatus, formatObligations, formatStaleObligations, formatStatus, 
 import { branchHandoff, formatHandoff, redactHandoff } from "./handoff.mjs";
 import { afterStop, stopCheck } from "./stop/stop.mjs";
 import { notifyBestEffort } from "./notify/notify.mjs";
+import { notifyQuestion } from "./notify/question.mjs";
 import { installAll, installLocal, installVersion, listVersions, pruneVersions, publishVersion, versionDir } from "./install/install.mjs";
 import { newerVersions, planVersionInstall } from "./install/version-store.mjs";
 import { formatSurvey } from "./install/survey.mjs";
@@ -900,6 +901,9 @@ async function cmdHook(argv) {
     process.stderr.write(rendered.stderr);
     return rendered.exitCode;
   }
+  // 提问要等用户回答，回合不会结束，Stop 钩子不会触发；通知挂在放行之后，识别不出来或出错都不影响放行。
+  const { cwd, session } = hookContext(adapter, payload);
+  await notifyQuestion({ adapter, payload, cwd, session });
   const allowed = adapter.formatAllow?.();
   if (allowed?.stdout) process.stdout.write(allowed.stdout);
   return allowed?.exitCode ?? 0;

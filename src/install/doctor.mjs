@@ -123,31 +123,43 @@ function gitHookChecks(root) {
   return checks;
 }
 
-/** 客户端配置里 harness 的实时拦截（PreToolUse）与收尾检查（Stop）各自是否接入。 */
+/** 客户端配置里 harness 的实时拦截（PreToolUse）与收尾检查（Stop）各自是否接入；question 表示拦截匹配范围能覆盖提问工具。 */
 function clientHookInstalled(file) {
-  const has = (list) => (list ?? []).some((entry) => (entry.hooks ?? []).some((item) => isHarnessClientHook(item.command)));
-  if (!existsSync(file)) return { guard: false, stop: false };
+  const entries = (list) => (list ?? []).filter((entry) => (entry.hooks ?? []).some((item) => isHarnessClientHook(item.command)));
+  const has = (list) => entries(list).length > 0;
+  // 旧版匹配范围只有拦截关心的几个工具，提问通知收不到；通用匹配或包含提问工具的匹配都算覆盖。
+  const coversQuestion = (list) => entries(list).some((entry) => {
+    const matcher = typeof entry.matcher === "string" ? entry.matcher : "";
+    return matcher === "" || matcher === "*" || /AskUserQuestion|mcp__/.test(matcher);
+  });
+  if (!existsSync(file)) return { guard: false, stop: false, question: false };
   try {
     const hooks = JSON.parse(readFileSync(file, "utf8"))?.hooks ?? {};
-    return { guard: has(hooks.PreToolUse), stop: has(hooks.Stop) };
+    return { guard: has(hooks.PreToolUse), stop: has(hooks.Stop), question: coversQuestion(hooks.PreToolUse) };
   } catch {
-    return { guard: false, stop: false };
+    return { guard: false, stop: false, question: false };
   }
 }
 
 function antigravityHookInstalled(file) {
-  if (!existsSync(file)) return { guard: false, stop: false };
+  if (!existsSync(file)) return { guard: false, stop: false, question: false };
   try {
     const config = JSON.parse(readFileSync(file, "utf8"));
     const has = (list) => (list ?? []).some((entry) => (entry.hooks ?? [entry]).some((item) => /hook\s+--client\s+antigravity\b/.test(item.command)));
     const groups = Object.values(config).filter((group) => group && typeof group === "object" && !Array.isArray(group) && group.enabled !== false);
-    return { guard: groups.some((group) => has(group.PreToolUse)), stop: groups.some((group) => has(group.Stop)) };
+    const pre = groups.flatMap((group) => group.PreToolUse ?? []);
+    const coversQuestion = pre.some((entry) => {
+      const matcher = entry?.matcher;
+      return has([entry]) && (matcher === undefined || matcher === "*" || /AskUserQuestion|mcp__/.test(String(matcher)));
+    });
+    return { guard: groups.some((group) => has(group.PreToolUse)), stop: groups.some((group) => has(group.Stop)), question: coversQuestion };
   } catch {
-    return { guard: false, stop: false };
+    return { guard: false, stop: false, question: false };
   }
 }
 
 const STOP_MISSING = "收尾检查（Stop）未接入，在任务分支运行 harness install 重新生成后由人确认合入";
+const QUESTION_MISSING = "提问通知未接入：实时拦截的匹配范围不含提问工具，在任务分支运行 harness install 重新生成后由人确认合入";
 
 /**
  * DSH 插件本机只有一份，每个 profile 注册一次，所有项目共用。
@@ -278,7 +290,7 @@ export function doctor({ cwd = process.cwd(), checkRemote = false } = {}) {
     detail: !claude.guard
       ? "未接入 Claude Code 的项目设置文件"
       : claude.stop
-        ? "PreToolUse 与收尾检查 Stop 配置已接入"
+        ? `PreToolUse 与收尾检查 Stop 配置已接入${claude.question ? "，提问工具在匹配范围内" : `；${QUESTION_MISSING}`}`
         : `PreToolUse 已接入；${STOP_MISSING}`,
   });
 
@@ -318,7 +330,7 @@ export function doctor({ cwd = process.cwd(), checkRemote = false } = {}) {
     detail: !antigravity.guard
       ? "未接入或已禁用 .agents/hooks.json 的 Antigravity 实时拦截"
       : antigravity.stop
-        ? "PreToolUse 与收尾检查 Stop 配置已接入"
+        ? `PreToolUse 与收尾检查 Stop 配置已接入${antigravity.question ? "，提问工具在匹配范围内" : `；${QUESTION_MISSING}`}`
         : `PreToolUse 已接入；${STOP_MISSING}`,
   });
 

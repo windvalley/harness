@@ -9,6 +9,7 @@ const MAX_MESSAGE_LENGTH = 800;
 const CHANNEL_KINDS = new Set(["wecom", "feishu", "webhook"]);
 const KIND_TITLES = {
   waiting: "需要你处理",
+  question: "需要你回答",
   stalled: "会话被反复拦回后放行，可能卡住了",
   delivered: "任务已交付",
   failed: "本地已合并，后续步骤失败",
@@ -134,7 +135,8 @@ export function buildMessage({ kind, project, client, branch, session, items = [
   const entries = items.map(itemText).filter(Boolean);
   let body = "";
   if (entries.length > 0) {
-    const label = kind === "waiting" ? "\n在等：" : "\n事项：";
+    // 提问通知同样按“在等”列出，读的人一眼看到问题正文与可选答案。
+    const label = kind === "waiting" || kind === "question" ? "\n在等：" : "\n事项：";
     const budget = MAX_MESSAGE_LENGTH - Array.from(header + label).length;
     // 在总长度预算内优先保留各项摘要。
     const itemLimit = Math.min(240, Math.max(24, Math.floor(budget / entries.length) - 3));

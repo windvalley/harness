@@ -185,7 +185,7 @@ Claude Code、Codex、DeepSeek Harness 与 Antigravity 每次结束回复前会�
 - 同一状态（分支顶端、阻塞项与未提交内容都没变）最多拦截 `.harness/config.json` 的 `stop.idleBlocks` 次，缺省 3 次，配置值不是正整数时按 3 处理。
   拦满后放行，避免把会话困住：Claude Code 与 Codex 在第一次放行结果里携带分支、欠项和恢复方式，之后同一状态再结束不重复提示；DeepSeek Harness 不显示这条提示；Antigravity 的放行结果在 `reason` 里携带同样的提示，是否展示由客户端决定。放行时在账本记一次未上报的结束，`harness status` 也会向用户显示。
 
-- 本机启用通知后，等待人工、反复拦截后放行及交付事件会尽力发送通知。
+- 本机启用通知后，等待人工、提问待回答、反复拦截后放行及交付事件会尽力发送通知。
   通知失败不影响门禁结果与交付退出码，不能因此重复执行 `merge`、`submit` 或停止任务。
 
 ## 远程交付

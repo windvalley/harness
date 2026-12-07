@@ -418,6 +418,9 @@ const CLAUDE_HOOK_COMMAND = '"$CLAUDE_PROJECT_DIR/.harness/bin/harness" hook --c
 const CODEX_HOOK_COMMAND = '"$(git rev-parse --show-toplevel)/.harness/bin/harness" hook --client codex';
 // 收尾检查挂在 Stop 事件上；入口 shim 按第 4、5 个参数识别它，参数顺序不能改。
 const STOP_SUFFIX = " --event stop";
+// Claude Code 的 PreToolUse 匹配范围：拦截只关心下面这些工具，提问通知要能认出来。
+// AskUserQuestion 是内置提问工具；mcp__.* 记住所有 MCP 工具，提问卡片与业务提问工具都从这里经过。
+const CLAUDE_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|AskUserQuestion|mcp__.*";
 
 /**
  * Stop 事件里的 harness 条目换成最新的一份。其他工具的 Stop 钩子（例如结束提醒）一律保留，
@@ -632,7 +635,7 @@ export function runProjectInstall({ cwd, command, dryRun = false, force = false,
     install.hooksPath = hooksConfig ? planHooksPath({ root, hooks: hooksConfig, changes }) : null;
     if (!local) {
       install.claude = planClientHooks({
-        file: join(root, ".claude", "settings.json"), changes, takeOver, command: CLAUDE_HOOK_COMMAND, matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep",
+        file: join(root, ".claude", "settings.json"), changes, takeOver, command: CLAUDE_HOOK_COMMAND, matcher: CLAUDE_MATCHER,
       });
       install.codex = planClientHooks({ file: join(root, ".codex", "hooks.json"), changes, takeOver, command: CODEX_HOOK_COMMAND, matcher: "*" });
       install.antigravity = planAntigravityHooks({ root, changes, takeOver });

@@ -106,6 +106,27 @@ export function noteSession(root, { client, session, branches }) {
   saveSession(root, state);
 }
 
+/**
+ * 记下会话最近一次已经通知过的提问，返回这次是否需要通知。
+ * 同一会话里内容相同的问题只通知一次；会话记录同时服务收尾检查，写入失败按需要通知处理。
+ */
+export function noteQuestion(root, { client, session, fingerprint }) {
+  if (!session || !fingerprint) return false;
+  let state;
+  try {
+    state = readSession(root, { client, session });
+    if (state?.lastQuestion === fingerprint) return false;
+    state = state ?? { client, session, branches: {} };
+    // 记录同时服务收尾检查，缺失的字段按空补齐，避免旧记录让收尾检查出错。
+    if (!state.branches || typeof state.branches !== "object") state.branches = {};
+    state.lastQuestion = fingerprint;
+    saveSession(root, state);
+  } catch {
+    return true;
+  }
+  return true;
+}
+
 /** 收尾检查放行过的“没有上报阻塞就结束”：只认针对分支当前顶端的最后一次，分支之后有新提交就不再提示。 */
 export function unresolvedStop(root, branch, head) {
   const last = readLedger(root)
