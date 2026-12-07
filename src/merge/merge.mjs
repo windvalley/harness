@@ -539,14 +539,14 @@ export async function checkGates({ project, root, branch, log = console.error, l
         }
         log(`[${label}] 复用该分支已通过的独立评审，评审者: ${reviewerSummary(review.record)}`);
       } else {
-        // 连续拒绝到阈值后，人在自己的终端记录的豁免可以替代这一份被拒的评审；豁免按提交与主分支双重绑定。
+        // 连续拒绝到阈值后，人在自己的终端记录的豁免可以替代这一份被拒的评审；豁免按提交绑定，
+        // 主分支无关的前进不改变交付内容，只有两边改了同一批文件才需要重新核对。
         const waived = reviewWaiverState({ root, branch, branchCommit, mainCommit });
         if (waived.usable) {
           log(`[${label}] 该分支的独立评审已由人豁免（${waived.waiver.by}，连续 ${waived.waiver.rejectedRounds} 轮未通过），不再要求评审通过`);
-          reviewRecord = review.record;
         } else if (waived.waiver) {
           throw new MergeError(
-            `独立评审已被人工豁免，但豁免不再覆盖当前交付：${waived.reason}。重新运行 harness review 后再由人决定是否重新豁免`,
+            `独立评审已被人工豁免，但豁免不再覆盖当前交付：${waived.reason}。由人重新运行 harness review waive --branch ${branch} 预览并确认后即可继续，不需要再补评`,
             "review_waiver_stale",
           );
         } else {
@@ -562,7 +562,7 @@ export async function checkGates({ project, root, branch, log = console.error, l
           );
         }
       }
-      reviewRecord = review.record;
+      reviewRecord = review.ok ? review.record : reviewRecord;
     }
   }
 

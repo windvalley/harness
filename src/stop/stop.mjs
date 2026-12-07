@@ -192,7 +192,7 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
     return humanResult(branch, `${describeReviewStall(stall)}；Agent 先说明评审卡住的验收条目与已尝试的修法；${stalledReviewGuidance({ branch, branchCommit, stall })}`);
   }
   if (status.codes.includes("review_waiver_stale")) {
-    return humanResult(branch, `独立评审的人工豁免已经失效，需要你决定继续修复还是在核对实际集成结果后重新豁免；选择重新豁免时，Agent 先运行 harness review waive --branch ${branch}，只在预览成功后展示人工确认命令`);
+    return humanResult(branch, `独立评审的人工豁免已经失效（主分支改了本分支也改过的文件），需要你决定继续修复，还是由人重新运行 harness review waive --branch ${branch} 预览并确认豁免；不需要再补评`);
   }
   const pending = AGENT_STEPS.filter((code) => status.codes.includes(code));
   if (pending.length > 0) {

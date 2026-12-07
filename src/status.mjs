@@ -311,7 +311,8 @@ export function branchStatus({ cwd, branch }) {
   const blocking = review.ok ? (review.record.blocking ?? []) : [];
   const stale = review.ok ? reviewStaleFiles({ root, review: review.record, mainCommit, branchCommit }) : [];
   const stall = branchReviewStall({ root, branch, mainRef, config: project.config.review ?? {}, review });
-  const waiver = !review.ok || review.record.verdict === "approve"
+  // 豁免可以覆盖“最近评审之后的新提交”，所以缺评审记录时也要查豁免；当前提交评审通过时不需要豁免。
+  const waiver = review.ok && review.record.verdict === "approve"
     ? { waiver: null, usable: false, reason: null }
     : reviewWaiverState({ root, branch, branchCommit, mainCommit });
   const blockStalled = (detail) => {
@@ -320,8 +321,15 @@ export function branchStatus({ cwd, branch }) {
     add("review", "fail", `${detail}；${describeReviewStall(stall)}${trend ? `，近几轮阻断数 ${trend}` : ""}；${stalledReviewGuidance({ branch, branchCommit, stall })}`);
     block("review_stalled", "评审连续拒绝，待用户决定");
   };
+  const waivedDetail = (detail) =>
+    `${detail}；已由人${waiver.waiver.by ? `（${waiver.waiver.by}）` : ""}豁免评审，连续 ${waiver.waiver.rejectedRounds} 轮未通过，可以交付`;
   if (!review.ok) {
-    if (stall) {
+    if (waiver.usable) {
+      add("review", "warn", waivedDetail(`缺少当前提交的正式评审：${review.reason}`));
+    } else if (waiver.waiver) {
+      add("review", "fail", `此前的人工豁免已失效：${waiver.reason}`);
+      block("review_waiver_stale", "评审豁免已失效");
+    } else if (stall) {
       blockStalled(`缺少有效独立评审：${review.reason}`);
     } else {
       add("review", "fail", `缺少独立评审：${review.reason}。运行 harness review --branch ${branch}`);
@@ -330,7 +338,7 @@ export function branchStatus({ cwd, branch }) {
   } else if (review.record.verdict !== "approve" || blocking.length > 0) {
     const detail = `评审结论 ${review.record.verdict}${blocking.length ? `，${blocking.length} 条阻断级发现` : ""}`;
     if (waiver.usable) {
-      add("review", "warn", `${detail}；已由人${waiver.waiver.by ? `（${waiver.waiver.by}）` : ""}豁免评审，连续 ${waiver.waiver.rejectedRounds} 轮未通过，可以交付`);
+      add("review", "warn", waivedDetail(detail));
     } else if (waiver.waiver) {
       add("review", "fail", `${detail}；此前的人工豁免已失效：${waiver.reason}`);
       block("review_waiver_stale", "评审豁免已失效");

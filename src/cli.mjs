@@ -68,7 +68,7 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
                                                     登记已成功的外部检查，绑定检查定义与覆盖文件；合并后检查用 --at 指定被测的主分支提交
   review   --branch <名称> [--exploratory] [--fresh] [--json]
                                                     独立评审；同一提交已有结果时直接复用，--fresh 强制重评（评审停滞时先等用户同意）；探索性结果与正式证据隔离
-  review   waive --branch <名称> [--yes]             预览当前提交的豁免资格；预览成功后 --yes 仅由人在自己的终端执行
+  review   waive --branch <名称> [--yes]             预览分支的评审停滞与未评审改动；预览成功后 --yes 仅由人在自己的终端执行
   review-plan --branch <名称> [--all]               方案评审：只给建议，默认只展示 high 及以上，--all 展示全部
               [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]
                                                     总时限默认 ${DEFAULT_PLAN_TIMEOUT_SECONDS} 秒，单次默认 ${DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS} 秒，读仓库最多 ${DEFAULT_PLAN_MAX_QUERIES} 次
@@ -611,10 +611,18 @@ async function cmdReviewWaive(argv) {
   const branch = values.branch;
   if (!values.yes) {
     try {
-      const { branchCommit, stall } = reviewWaiver({ cwd: process.cwd(), branch });
+      const { branchCommit, stall, sinceLastReview } = reviewWaiver({ cwd: process.cwd(), branch });
       print(`分支: ${branch}`);
       print(`提交: ${branchCommit}`);
       print(`连续评审未通过: ${stall.count} 轮（阈值 ${stall.threshold} 轮，或同一提交被拒 ${SAME_COMMIT_REJECT_LIMIT} 次；当前提交已被拒 ${stall.sameCommit} 次）`);
+      if (sinceLastReview) {
+        const kinds = `代码 ${sinceLastReview.codeFiles} 个、文档 ${sinceLastReview.docFiles} 个`;
+        print(
+          sinceLastReview.commits > 0
+            ? `最近正式评审: ${sinceLastReview.reviewedCommit.slice(0, 10)}；其后新增 ${sinceLastReview.commits} 个提交、${sinceLastReview.files} 个文件（${kinds}），这些内容未经正式评审`
+            : `最近正式评审: ${sinceLastReview.reviewedCommit.slice(0, 10)}（就是当前提交）`,
+        );
+      }
       print("豁免后本次交付不再要求独立评审通过；证据、门禁确认与其他门禁照常生效，记录写进账本供事后审计。");
       print(`\n以上为只读摘要。Agent 只展示摘要，对话同意不能代替人工豁免。\n${humanExecutes(`harness review waive --branch ${branch} --yes`)}`);
       return 0;
@@ -626,7 +634,7 @@ async function cmdReviewWaive(argv) {
   try {
     const { record } = approveReviewWaiver({ cwd: process.cwd(), branch, note: values.note ?? "" });
     print(`已豁免分支 ${branch} 在提交 ${record.branchCommit.slice(0, 12)} 上的独立评审（连续 ${record.rejectedRounds} 轮未通过，豁免人 ${record.by}）。`);
-    print(`接下来运行 harness status --branch ${branch} 确认门禁状态，再交付。`);
+    print(`接下来由 Agent 直接运行 harness merge --branch ${branch}；主分支之后若改了本分支也改过的文件，豁免会失效并要求人重新确认。`);
     return 0;
   } catch (error) {
     process.stderr.write(`豁免失败: ${error.message}\n`);

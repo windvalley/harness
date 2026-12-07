@@ -25,7 +25,7 @@ function review(repo, ...args) {
   return { ...result, record: JSON.parse(result.stdout) };
 }
 
-test("分支达到连续拒绝阈值后又提交新修复，不能退回自动评审循环", () => {
+test("分支达到连续拒绝阈值后又提交新修复，可直接豁免并合并", () => {
   const repo = setup({ project: { ".harness/config.json": { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 2 } } } });
   const dir = linkedTask(repo);
   const main = git(repo.root, "rev-parse", "main");
@@ -40,7 +40,7 @@ test("分支达到连续拒绝阈值后又提交新修复，不能退回自动�
   assert.equal(last.consecutiveRejects, 2);
   assert.ok(status(repo).codes.includes("review_stalled"));
 
-  // 模拟 Agent 在等待人决定之前又提交了一轮修复，新的 HEAD 没有正式评审。
+  // Agent 在等待人决定之前又提交了一轮修复，新的 HEAD 没有正式评审。
   const head = agentCommit(repo, dir, { "src/a.js": "export const a = 3;\n" });
   const beforeVerify = status(repo);
   const firstStop = stop(repo);
@@ -61,13 +61,13 @@ test("分支达到连续拒绝阈值后又提交新修复，不能退回自动�
     firstDecision: "allow",
     secondDecision: "allow",
   });
-  assert.match(firstStop.systemMessage, /当前提交.*不能豁免/);
+  assert.match(firstStop.systemMessage, /当前提交 .* 是之后的新提交/);
   assert.equal(afterVerify.ready, false);
   assert.equal(afterVerify.reviewStall.reviewedCommit, last.reviewedCommit);
-  assert.equal(afterVerify.reviewStall.canWaive, false);
+  assert.equal(afterVerify.reviewStall.canWaive, true, "停滞之后的未评审提交同样可以由人豁免");
   const detail = afterVerify.steps.find((step) => step.id === "review").detail;
   assert.ok(detail.includes(last.reviewedCommit.slice(0, 10)) && detail.includes(head.slice(0, 10)));
-  assert.doesNotMatch(detail, /waive.*--yes/);
+  assert.doesNotMatch(detail, /waive.*--yes/, "Agent 只能展示预览，确认命令由人执行");
 
   const promptFile = join(repo.root, "..", "prompt.log");
   const prompts = readFileSync(promptFile, "utf8");
@@ -76,33 +76,29 @@ test("分支达到连续拒绝阈值后又提交新修复，不能退回自动�
   assert.equal(blocked.record.code, "review_stalled");
   assert.equal(readFileSync(promptFile, "utf8"), prompts, "普通 review 不调用评审者");
 
-  for (const args of [[], ["--yes"]]) {
-    const refused = repo.cli("review", "waive", "--branch", BRANCH, ...args);
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /当前提交.*不能豁免/);
-  }
-  assert.equal(ledger(repo).filter((item) => item.event === "review.waive").length, 0);
-  const merge = repo.cli("merge", "--branch", BRANCH);
-  assert.notEqual(merge.status, 0);
-  assert.match(merge.stderr, /当前提交.*不能豁免/);
-  assert.equal(git(repo.root, "rev-parse", "main"), main);
-
-  // 用户明确同意继续时才补评这一份提交；完成正式评审后才允许预览人工豁免。
-  const next = review(repo, "--fresh");
-  assert.equal(next.record.reviewedCommit, head);
-  assert.equal(next.record.consecutiveRejects, 3);
-  assert.equal(status(repo).reviewStall.canWaive, true);
+  // 不需要补评：预览直接列出最近一次正式评审之后的改动，人确认后直接合并。
   const preview = repo.cli("review", "waive", "--branch", BRANCH);
   assert.equal(preview.status, 0, preview.stderr);
-  assert.match(preview.stdout, /连续评审未通过: 3 轮/);
+  assert.match(preview.stdout, /连续评审未通过: 2 轮/);
   assert.ok(preview.stdout.includes(`提交: ${head}`), "摘要指明将被豁免的提交");
+  assert.match(preview.stdout, /最近正式评审: .*；其后新增 1 个提交、1 个文件（代码 1 个、文档 0 个）/);
   assert.equal(ledger(repo).filter((item) => item.event === "review.waive").length, 0);
+  const mergeBefore = repo.cli("merge", "--branch", BRANCH);
+  assert.notEqual(mergeBefore.status, 0);
+  assert.match(mergeBefore.stderr, /harness review waive --branch task\/a/);
+  assert.equal(git(repo.root, "rev-parse", "main"), main);
 
   const waived = repo.cli("review", "waive", "--branch", BRANCH, "--yes");
   assert.equal(waived.status, 0, waived.stderr);
   assert.equal(status(repo).ready, true);
   assert.equal(status(repo).reviewStall, undefined);
   assert.deepEqual(ledger(repo).filter((item) => item.event === "review.waive").map((item) => item.tree), [head]);
+  // 已豁免的提交不再调用评审者；stay-reviewing 才算“豁免后仍反复评审”。
+  const promptBefore = readFileSync(promptFile, "utf8");
+  const afterWaive = review(repo, "--fresh");
+  assert.equal(afterWaive.status, 1);
+  assert.equal(afterWaive.record.code, "review_waived");
+  assert.equal(readFileSync(promptFile, "utf8"), promptBefore, "豁免后不再启动评审者");
   const merged = repo.cli("merge", "--branch", BRANCH);
   assert.equal(merged.status, 0, merged.stderr);
   assert.equal(git(repo.root, "rev-parse", "main"), head);
@@ -124,7 +120,7 @@ test("同一提交被拒达到上限，新提交仍待人工决定，正式通�
   const pending = status(repo);
   assert.ok(pending.codes.includes("review_stalled"));
   assert.equal(pending.reviewStall.sameCommit, 3);
-  assert.equal(pending.reviewStall.canWaive, false);
+  assert.equal(pending.reviewStall.canWaive, true, "同一提交被拒到上限同样可以由人豁免");
 
   fakeReviewer(repo, APPROVE);
   assert.equal(review(repo, "--exploratory").record.outcome, "exploratory");
@@ -177,6 +173,7 @@ test("无效签名的历史与当前评审不能成为豁免依据", () => {
     const record = JSON.parse(readFileSync(file, "utf8"));
     writeFileSync(file, JSON.stringify({ ...record, consecutiveRejects: record.consecutiveRejects + 1 }));
   };
+  // 签名失效的评审记录不能作为豁免依据，也不能退回“停滞后可豁免”的路径。
   invalidate(join(data, "review", `${head}.json`));
   const stalled = status(repo);
   assert.ok(stalled.codes.includes("review_stalled"), "有效历史仍可作为人工交接的依据");
@@ -196,17 +193,27 @@ test("无效签名的历史与当前评审不能成为豁免依据", () => {
   assert.equal(review(repo).record.consecutiveRejects, 1, "重评从有效历史重新计数");
 });
 
-test("主分支前进仍使人工豁免失效，不能把等待人工决定当成可交付", () => {
-  const repo = setup({ project: { ".harness/config.json": { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 1 } } } });
+test("主分支无关前进不影响已记录的豁免，改了本分支也改过的文件才失效", () => {
+  const repo = setup({
+    files: { "shared.txt": "alpha\nbeta\ngamma\n" },
+    project: { ".harness/config.json": { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 1 } } },
+  });
   const dir = linkedTask(repo);
   fakeReviewer(repo, REJECT);
-  agentCommit(repo, dir, { "src/a.js": "export const a = 1;\n" });
+  agentCommit(repo, dir, { "src/a.js": "export const a = 1;\n", "shared.txt": "alpha2\nbeta\ngamma\n" });
   verify(repo);
   review(repo);
   assert.equal(repo.cli("review", "waive", "--branch", BRANCH).status, 0);
   assert.equal(repo.cli("review", "waive", "--branch", BRANCH, "--yes").status, 0);
   assert.equal(status(repo).ready, true);
-  const main = commit(repo.root, "docs: 主分支前进\n\n- 补充说明", { "main.txt": "main\n" });
+
+  // 主分支无关前进：豁免继续有效，可以直接合并。
+  commit(repo.root, "docs: 主分支前进\n\n- 补充说明", { "main.txt": "main\n" });
+  const stillReady = status(repo);
+  assert.equal(stillReady.ready, true, JSON.stringify(stillReady.codes));
+
+  // 主分支改了本分支也改过的文件（不同位置，不会文本冲突）：合并结果里有豁免时没核对过的内容，豁免失效。
+  const main = commit(repo.root, "fix: 主分支也改同一文件\n\n- 补充说明", { "shared.txt": "alpha2\nbeta\ngamma2\n" });
   const stale = status(repo);
   assert.equal(stale.ready, false);
   assert.ok(stale.codes.includes("review_waiver_stale"));
@@ -217,4 +224,10 @@ test("主分支前进仍使人工豁免失效，不能把等待人工决定当�
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /review_waiver_stale/);
   assert.equal(git(repo.root, "rev-parse", "main"), main);
+
+  // 人重新预览并确认后即可继续，不需要补评。
+  const preview = repo.cli("review", "waive", "--branch", BRANCH);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(repo.cli("review", "waive", "--branch", BRANCH, "--yes").status, 0);
+  assert.equal(status(repo).ready, true);
 });

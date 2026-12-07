@@ -752,7 +752,7 @@ describe("评审轮次收敛", () => {
     assert.equal(status.codes.includes("review_rejected"), false, "到阈值后不再当作普通拒绝");
     const step = status.steps.find((item) => item.id === "review");
     assert.match(step.detail, /连续 2 轮评审未通过/);
-    assert.match(step.detail, /Agent 先运行 harness review waive --branch task\/a，/);
+    assert.match(step.detail, /Agent 直接运行 harness review waive --branch task\/a 预览/);
     assert.doesNotMatch(step.detail, /waive.*--yes/);
     assert.equal(status.reviewStall.canWaive, true);
   });
