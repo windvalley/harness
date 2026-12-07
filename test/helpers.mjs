@@ -63,6 +63,8 @@ export const CONFIG = {
     postMergeCommand: null,
     requireEvidence: true,
     requireReview: true,
+    // 夹具默认立即拒绝被占用的合并锁，避免用例等满真实默认时长；等待行为在 merge-lock-wait 用例里显式覆盖。
+    lockWaitSeconds: 0,
     commitMessagePattern: "^[a-z]+(\\([^)]+\\))?: .+\\n\\n(- .+\\n?)+$",
     forbidMessagePatterns: ["^Co-Authored-By:"],
   },

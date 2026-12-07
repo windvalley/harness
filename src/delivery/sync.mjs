@@ -1,4 +1,4 @@
-import { PROJECT_DIR, deliveryAt, deliveryChange, deliverySettings, gatePaths, gitHooksConfig, loadProject, mainBranch } from "../lib/config.mjs";
+import { DEFAULT_LOCK_WAIT_SECONDS, PROJECT_DIR, deliveryAt, deliveryChange, deliverySettings, gatePaths, gitHooksConfig, loadProject, lockWaitSettings, mainBranch } from "../lib/config.mjs";
 import { matchAny } from "../lib/glob.mjs";
 import { agentContinues, humanExecutes } from "../lib/next-step.mjs";
 import { changedPaths, git, gitOk, isAncestor, mainWorktreeRoot, resolveCommit, run } from "../lib/git.mjs";
@@ -167,7 +167,9 @@ export async function syncTask({ cwd, remote: requestedRemote = null, log = cons
 
   const mainRoot = mainWorktreeRoot(root);
   const policy = project.config.merge ?? {};
-  const release = acquireLock(root);
+  const lockWait = lockWaitSettings(project.config);
+  if (lockWait.fallback) log(`[sync] merge.lockWaitSeconds 配置无效，按默认 ${DEFAULT_LOCK_WAIT_SECONDS} 秒等待`);
+  const release = acquireLock(root, { waitSeconds: lockWait.seconds, log, label: "sync" });
   try {
     ensureMainReady(project, mainRoot);
 

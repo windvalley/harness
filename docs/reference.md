@@ -809,6 +809,8 @@ harness merge  --branch feature/login   # 本地交付：核对证据与评审�
 - `merge` 发现没有证据、主分支的新改动波及了某些检查，或检查配置变了时，会自己重跑需要的检查；评审不会自动重做，没有通过的评审直接拒绝合并。
 - 主分支在评审之后改了本分支也改过的文件时，`merge` 以 `review_stale` 拒绝，`status` 也会报出来；在任务分支上 `git merge main` 并提交，再重新 verify、review。
 - `merge --dry-run` 只做核对，不更新主分支。
+- `merge`、`submit` 与 `sync` 共用一把合并锁，串行写入主分支。锁被占用时命令在 `merge.lockWaitSeconds`（默认 120 秒）内自动重试，超时后以 `merge_locked` 拒绝，重新运行即可。
+- 核对期间主分支被不经过合并锁的操作推进时，`merge` 按新基线自动重放一次核对，确认记录仍按新的合并结果 tree 核对；连续前进才以 `main_moved` 拒绝，重新运行即可复用已有证据。
 - 配置了 `phase: "post-merge"` 的检查不阻塞合并前门禁；本地合入后，或远程平台合入并 `sync` 后，按 `howToVerify` 执行并用 `attest` 登记。`status` 与收尾检查会跟踪到合并后验收完成。
   跟踪靠合入时写下的义务记录，不靠分支当前顶端的证据：
   - 义务按“检查 ID + 合入时的分支顶端”各一条，本地在 `merge` 更新主分支之前写，远程在 `submit` 时写；分支顶端已包含在主分支里即到期，没到期的不算待办。
@@ -1411,7 +1413,7 @@ Agent 运行 `harness confirm --branch <分支>` 并展示只读摘要：涉及�
 - 远程带来门禁改动、交付设置有变化或处于首次接入时，要求有绑定目标 tree 的人工确认，命令是 `harness confirm --branch <远程>/<主分支>`；判定按同步前的配置，目标提交关掉 `confirmOnGateChange` 也不例外。
 - 目标提交锁定的 harness 版本本机没装时，在更新之前以 `version_missing` 拒绝，给出由人执行的 `install --version`。
   `.harness/VERSION` 与入口 shim 锁定的版本不一致时以 `version_mismatch` 拒绝；`.harness/VERSION` 本身也是门禁文件，改它要人确认。
-- 配置与基线取自同一个本地主分支提交：读配置之后主分支被别的合并推进时以 `main_moved` 拒绝，不按旧配置判断新基线。
+- 配置与基线取自同一个本地主分支提交：读配置之后主分支被别的合并推进时以 `main_moved` 拒绝，不按旧配置判断新基线；锁被另一个交付命令占用时在 `merge.lockWaitSeconds` 内等待。
 - 与 `merge` 共用合并锁、主 Worktree 就绪检查、令牌写入、文件同步与回退；更新后刷新本机安装并执行 `merge.postMergeCommand`，失败时退出码为 3，并说明主分支已经更新。
 - 按实际同步的远程 tree 检查主 Worktree 中的未跟踪和忽略文件；有覆盖风险时拒绝更新，没有冲突则在检出时原样保留。
 - 普通代码改动按“信任平台主分支”导入，不在本机重新验证和评审。
@@ -1722,6 +1724,7 @@ node "$harness_source/bin/harness.mjs" install --recover --abandon   # 不改项
 | `merge.forbidMessagePatterns` | 旧字段，不再生成 | 同上 |
 | `merge.subjectPrefix` | `"Merge: "` | 三方合并时生成的合并提交的标题前缀 |
 | `merge.postMergeCommand` | `null` | 合并后在主 Worktree 执行的命令数组；失败时 `merge` 退出码为 3 |
+| `merge.lockWaitSeconds` | `120` | `merge`、`submit` 与 `sync` 共用合并锁，拿不到时最多等多少秒再以 `merge_locked` 拒绝；`0` 表示立即拒绝，写错时按默认值并提示 |
 | `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端”；`consecutiveRejects` 默认 `6`，同一分支连续多少轮未通过后停止自动重试、交给人决定；写错时回退默认值 |
 | `intent.mode` | `checklist` | 验收清单：`checklist` 有则核对，`required` 没有不能合并，`off` 不提示 |
 | `intent.dir` | `acceptance` | 清单目录，位于 `.harness/` 下 |
@@ -2620,7 +2623,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | 验证提示“未找到命令” | 本机没装检查用到的工具，装好后重跑 |
 | 评审报 diff 超过上限 | 先核对当前项目是否已升级到支持自动分批评审的 harness；支持时正常运行 `harness review` 即可。遇到单行过长或分批完整性失败，应修复生成内容；必须调整 `review.maxDiffChars` 时仍按门禁变更确认流程处理 |
 | `conflict` | 在任务分支上 `git merge main` 解决冲突，再重新验证与评审 |
-| `main_moved` | 合并或同步过程中主分支前进了，重新运行同一条命令，已有证据会复用 |
+| `main_moved` | 合并或同步过程中主分支前进了，重新运行同一条命令，已有证据会复用；合并会先按新基线自动重放一次核对，连续前进才报这个码 |
 | `delivery_remote` | 远程交付下不能用 `merge`，改用 `harness submit --branch <分支>` |
 | `delivery_local` | 主分支与分支都没有开启远程交付，`submit` 用不上；本地交付由 `harness merge` 合入 |
 | `base_stale` | 本地主分支与远程主分支不一致。可快进时先运行 `harness sync`，有额外提交或已分叉时先核对来源 |
@@ -2640,7 +2643,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | `bootstrap_update_refused` | 原有的主分支保护拒绝了这次合并；在接入分支重新运行 `init --take-over`，提交后重新验证、确认并合并 |
 | `post_merge_failed`，退出码 3 | 主分支已经更新，但 `postMergeCommand` 失败了；修好后手工补跑，不要当作合并完成 |
 | `拒绝直接更新 refs/heads/main` | 本地主分支只接受 `harness merge` 与 `harness sync`；远程交付下改用 `harness submit`，平台合入后 `harness sync`；拉取远端也用 `harness sync` |
-| `另一个合并正在进行` | 等那个合并结束后重试 |
+| `另一个合并正在进行` | 另一个 `merge`、`submit` 或 `sync` 正在写主分支；命令会在 `merge.lockWaitSeconds`（默认 120 秒）内自动重试，超时后重新运行同一条命令 |
 | Codex 里的命令没被拦截 | 钩子还没信任，在 Codex 里运行 `/hooks` 信任 |
 | `doctor` 报 `client:dsh` 注册的是旧版生成在项目里的插件 | 0.8.0 起插件改为本机共用一份，按输出的命令重新注册一次，同名的旧注册会被替换；桌面版先完全退出，注册后重启 |
 | 注册桌面版插件时报 `profile "desktop" is managed exclusively by the Electron application` | 独立安装的 `dsh` 不能管理桌面版的 profile，改用 App 自带的命令行，见“客户端那一侧” |

@@ -55,7 +55,8 @@
         <tr><td><code>plan_unapproved</code></td><td>大改动没有实施授权记录；补齐方案，你同意后由 Agent 照录原话运行 <code>harness approve</code></td></tr>
         <tr><td><code>plan_reconfirm</code></td><td>已授权，但核心契约或验收清单在授权后改过；实施照常继续，交付前 Agent 展示差异，由你在自己的终端按预览命令加 <code>--confirm-contract</code> 确认最终内容</td></tr>
         <tr><td><code>conflict</code></td><td>在任务分支上 <code>git merge main</code> 解决冲突，再重新验证与评审</td></tr>
-        <tr><td><code>main_moved</code></td><td>合并或同步过程中主分支前进了，重新运行同一条命令，已有证据会复用</td></tr>
+        <tr><td><code>main_moved</code></td><td>合并或同步过程中主分支前进了，重新运行同一条命令，已有证据会复用；合并会先按新基线自动重放一次核对，连续前进才报这个码</td></tr>
+        <tr><td><code>merge_locked</code></td><td>另一个 <code>merge</code>、<code>submit</code> 或 <code>sync</code> 正在写主分支；命令会在 <code>merge.lockWaitSeconds</code>（默认 120 秒）内自动重试，超时后重新运行同一条命令</td></tr>
         <tr><td><code>delivery_remote</code>、<code>delivery_local</code></td><td>交付方式和当前命令不匹配：远程模式下用 <code>harness submit</code>，本地模式下用 <code>harness merge</code></td></tr>
         <tr><td><code>base_stale</code>、<code>not_fast_forward</code></td><td>本地主分支可快进时先 <code>harness sync</code>。本地有远程没有的提交时先核对来源。</td></tr>
         <tr><td><code>platform_missing</code>、<code>platform_failed</code></td><td>临时故障按 <code>status</code> 的提示接续。缺少平台命令、登录或权限时交给人。</td></tr>
