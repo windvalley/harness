@@ -20,6 +20,8 @@ function defaultConfig({ mainBranch }) {
       postMergeCommand: null,
       requireEvidence: true,
       requireReview: true,
+      // 交付命令共用一把合并锁；拿不到锁时最多等这么多秒再以 merge_locked 拒绝，0 表示立即拒绝。
+      lockWaitSeconds: 120,
     },
     // 只放判据：哪些级别的发现阻断合并、单次评审能接受的 diff 字符数（超过时拒绝评审并给出拆分建议）、
     // 同一分支连续几轮未通过时停止自动重试并交给人决定。

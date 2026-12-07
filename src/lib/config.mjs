@@ -239,6 +239,18 @@ export function entryPaths(project) {
 const DELIVERY_PROVIDERS = { github: "gh", gitlab: "glab" };
 
 /**
+ * 合并锁的等待秒数（merge.lockWaitSeconds）：merge、submit、sync 共用一把锁，
+ * 拿不到锁时最多等多少秒再以 merge_locked 拒绝，0 表示立即拒绝。
+ * 写错时回退默认值，由调用方提示，不让只影响等待时长的配置挡住交付。
+ */
+export const DEFAULT_LOCK_WAIT_SECONDS = 120;
+export function lockWaitSettings(config) {
+  const value = config?.merge?.lockWaitSeconds;
+  if (value === undefined || (Number.isInteger(value) && value >= 0)) return { seconds: value ?? DEFAULT_LOCK_WAIT_SECONDS, fallback: false };
+  return { seconds: DEFAULT_LOCK_WAIT_SECONDS, fallback: true };
+}
+
+/**
  * 交付设置（config.delivery），缺省按本地交付。
  * local：harness merge 合入本地主分支；remote：harness submit 推送任务分支并创建或更新 PR/MR，由团队在平台上合并。
  * 两种模式都可以用 harness sync 把本地主分支快进到 remote 指向的远程主分支。

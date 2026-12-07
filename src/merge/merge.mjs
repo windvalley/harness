@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, linkSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  DEFAULT_LOCK_WAIT_SECONDS,
   acceptancePath,
   deliveryAt,
   deliveryChange,
@@ -10,9 +11,12 @@ import {
   gatePaths,
   gitHooksConfig,
   loadGateProject,
+  loadProject,
+  lockWaitSettings,
   mainBranch,
   pushGrantMissing,
   sameDelivery,
+  trustedMainRef,
 } from "../lib/config.mjs";
 import { redact } from "../lib/redact.mjs";
 import { agentAfterConsent, agentContinues, humanExecutes } from "../lib/next-step.mjs";
@@ -62,6 +66,8 @@ export class MergeError extends Error {
 const LOCK_GRACE_MS = 5000;
 /** 清理失效锁的守卫只持有毫秒级，超过这个时间说明清理者已经崩溃。 */
 const LOCK_GUARD_STALE_MS = 10000;
+/** 等待存活的持锁者时每次重新检查的间隔。 */
+const LOCK_WAIT_POLL_MS = 200;
 
 function pidAlive(pid) {
   try {
@@ -86,13 +92,26 @@ function lockHolder(file) {
   return { pid: null, alive: Date.now() - mtimeMs < LOCK_GRACE_MS };
 }
 
+/** 主分支当前提交上的配置，用于拿到合并锁之前确定等待参数这类不参与门禁判定的设置。 */
+function mainCommitConfig(root) {
+  try {
+    return loadProject(root, { fromRef: trustedMainRef(root), root }).config;
+  } catch {
+    // 首次接入或配置读不出时按默认值处理；完整配置在锁内由 loadGateProject 报错。
+    return null;
+  }
+}
+
 /**
  * 合并锁。锁文件用 link 一次性发布，出现时就带着持有者的进程号，其他进程不会读到半成品。
  * 清理失效锁要先拿到接管守卫并在守卫内重新判断，两个进程不会各自删掉对方刚拿到的锁；
  * 锁文件存在时 link 必然失败，所以清理者删掉失效锁之前，没有人能换上新锁。
  * 释放时只删内容仍是自己的锁。
+ *
+ * 持有者还活着时按 waitSeconds 有界等待：主分支写入被这把锁串行化，正常很快结束；
+ * 到时间仍是别人持有时才以 merge_locked 拒绝。等待时长只影响重试时机，不参与任何门禁判定。
  */
-export function acquireLock(root) {
+export function acquireLock(root, { waitSeconds = 0, log = null, label = "merge" } = {}) {
   const file = join(dataDir(root), "merge.lock");
   const mine = `${process.pid}\n${randomBytes(8).toString("hex")}\n`;
   const publish = () => {
@@ -115,14 +134,40 @@ export function acquireLock(root) {
       // 锁已经不在，没有需要释放的。
     }
   };
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const describe = (holder) => (holder.pid ? `pid ${holder.pid}` : "锁刚刚创建");
+  const refused = (message) => new MergeError(message, "merge_locked");
+  const deadline = Date.now() + waitSeconds * 1000;
+  let waited = false;
+  // 清理失效锁与接管守卫竞争时可能连续拿不到锁，和以前一样有限次重试后放弃；等待存活持有者期间不计入。
+  let churn = 0;
+  for (;;) {
     if (publish()) return release;
     const holder = lockHolder(file);
-    if (holder.gone) continue;
-    if (holder.alive) throw new MergeError(`另一个合并正在进行(${holder.pid ? `pid ${holder.pid}` : "锁刚刚创建"})，稍后重试`, "merge_locked");
-    clearStaleLock(file);
+    if (holder.gone) {
+      if (++churn >= 3) throw refused("另一个合并正在处理合并锁，稍后重试");
+      continue;
+    }
+    if (!holder.alive) {
+      clearStaleLock(file);
+      if (++churn >= 3) throw refused("另一个合并正在处理合并锁，稍后重试");
+      continue;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw refused(
+        waited
+          ? `另一个合并正在进行(${describe(holder)})，已等待 ${waitSeconds} 秒仍未结束；等它结束后重试`
+          : `另一个合并正在进行(${describe(holder)})，稍后重试`,
+      );
+    }
+    if (!waited) {
+      waited = true;
+      log?.(`[${label}] 另一个合并正在进行(${describe(holder)})，最多再等 ${Math.ceil(remaining / 1000)} 秒`);
+    }
+    // CLI 的交付命令在这里是同步路径，用阻塞等待让 merge、submit 与 sync 共用同一把锁而不改成异步接口。
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(LOCK_WAIT_POLL_MS, remaining));
+    churn = 0;
   }
-  throw new MergeError("另一个合并正在处理合并锁，稍后重试", "merge_locked");
 }
 
 function clearStaleLock(file) {
@@ -744,32 +789,39 @@ function publishMain({ root, mainRef, newHead, plan, branch, log }) {
 }
 
 export async function mergeTask({ cwd, branch, dryRun = false, log = console.error }) {
-  // 首次接入时主分支还没有配置，按接入分支提议的配置执行，并强制要求人工确认。
-  const project = loadGateProject(cwd, { branch });
-  const bootstrap = Boolean(project.bootstrap);
-  const root = project.root;
-  const mainRef = mainBranch(project);
-  const policy = project.config.merge ?? {};
-
   if (!branch) throw new MergeError("必须指定要合并的任务分支: --branch <name>");
-  if (branch === mainRef) throw new MergeError("不能把主分支合并到自身");
+  // 锁外这次加载只用来定位仓库根、主分支名与分支是否存在；判定用的完整配置在锁内按当前主分支重新加载。
+  const preProject = loadGateProject(cwd, { branch });
+  const root = preProject.root;
+  if (branch === mainBranch(preProject)) throw new MergeError("不能把主分支合并到自身");
   if (!refExists(root, branch)) throw new MergeError(`分支不存在: ${branch}`);
 
-  // 远程交付下主分支只由 harness sync 快进；本地再合并会与远程分叉，之后 submit 也会因基线不一致被拒绝。
-  const delivery = deliverySettings(project.config);
-  if (delivery.mode === "remote") {
-    throw new MergeError(
-      [
-        `当前是远程交付（${delivery.provider}，远程 ${delivery.remote}），不合并到本地主分支。`,
-        `改为运行 harness submit --branch ${branch}，由平台合并；平台合入后用 harness sync 更新本地主分支。`,
-      ].join("\n"),
-      "delivery_remote",
-    );
-  }
-
   const mainRoot = mainWorktreeRoot(root);
-  const release = acquireLock(root);
+  // 等待时长取主分支上当前配置的值：它只影响重试节奏，不参与门禁判定，所以先于锁读取。
+  const lockWait = lockWaitSettings(mainCommitConfig(root));
+  if (lockWait.fallback) log(`[merge] merge.lockWaitSeconds 配置无效，按默认 ${DEFAULT_LOCK_WAIT_SECONDS} 秒等待`);
+  const release = acquireLock(root, { waitSeconds: lockWait.seconds, log, label: "merge" });
   try {
+    // 配置在锁内重新加载，并绑定到此刻的主分支提交：等待锁期间主分支可能已经前进，不能用锁外读到的配置决定这次合并。
+    // 核对期间主分支再被推进时，按新提交重新加载后重放一次核对。
+    let project = loadGateProject(cwd, { branch });
+    const mainRef = mainBranch(project);
+
+    // 远程交付下主分支只由 harness sync 快进；本地再合并会与远程分叉，之后 submit 也会因基线不一致被拒绝。
+    // 按新基线重放后会再核对一次：核对期间主分支可能切换了交付方式。
+    const refuseRemote = () => {
+      const delivery = deliverySettings(project.config);
+      if (delivery.mode !== "remote") return;
+      throw new MergeError(
+        [
+          `当前是远程交付（${delivery.provider}，远程 ${delivery.remote}），不合并到本地主分支。`,
+          `改为运行 harness submit --branch ${branch}，由平台合并；平台合入后用 harness sync 更新本地主分支。`,
+        ].join("\n"),
+        "delivery_remote",
+      );
+    };
+    refuseRemote();
+
     ensureMainReady(project, mainRoot);
 
     // 项目接管了钩子目录时，core.hooksPath 可能被旧分支里的工具改走（例如 husky 的 prepare 在依赖安装时改回自己的目录），
@@ -780,22 +832,39 @@ export async function mergeTask({ cwd, branch, dryRun = false, log = console.err
       if (healed.state === "switched") log(`[merge] core.hooksPath 被改成了 ${healed.previous ?? "(未设置)"}，已改回 ${healed.target}`);
     }
 
-    const gates = await checkGates({ project, root, branch, log });
+    // 主分支在核对期间前进时按新基线重新核对一次：本地主分支的写入被合并锁串行化，
+    // 这里看到的前进只可能来自不经过这把锁的操作（例如绕过门禁的直接提交），重放一次通常即可；
+    // 连续前进才交回给重新运行 merge。重放后确认记录仍按新的合并结果 tree 核对，不会复用旧基线的确认。
+    let gates = await checkGates({ project, root, branch, log });
+    if (!dryRun && resolveCommit(root, mainRef) !== gates.mainCommit) {
+      // 配置、规则与检查都来自主分支，基线变了要按新提交重新加载，不能沿用旧基线的门禁定义。
+      const fresh = () => {
+        project = loadGateProject(cwd, { branch, at: resolveCommit(root, mainRef) });
+        ensureMainReady(project, mainRoot);
+      };
+      log(`[merge] 主分支在核对期间前进(${gates.mainCommit.slice(0, 10)} -> ${resolveCommit(root, mainRef).slice(0, 10)})，按新基线重新核对`);
+      fresh();
+      refuseRemote();
+      gates = await checkGates({ project, root, branch, log });
+      if (resolveCommit(root, mainRef) !== gates.mainCommit) {
+        throw new MergeError(
+          `${mainRef} 在合并过程中连续前进(${gates.mainCommit.slice(0, 10)} -> ${resolveCommit(root, mainRef).slice(0, 10)})，重新运行 harness merge 即可复用已有证据`,
+          "main_moved",
+        );
+      }
+      log("[merge] 按新基线重新核对完成，继续合入");
+    }
+    // 合并后的步骤（advanceMain、afterMainUpdate）用重放后重新加载的这份配置。
+    const bootstrap = Boolean(project.bootstrap);
+    const policy = project.config.merge ?? {};
     const { mainCommit, branchCommit, fastForward, resultTree, newHead, resultPaths, gateTouched } = gates;
     // 推送计划在 dry-run 时也算出来，只报告不推送、不做远程预检。
     const plannedTarget = mergePushTarget({ bootstrap, before: deliveryAt(root, mainCommit), after: gates.delivery.after });
     if (dryRun) {
+      // dry-run 只报告，不重放也不因核对期间主分支前进而拒绝；正式合并会在更新前按新基线重放。
       checkMainTarget({ project, mainRoot, mainCommit, resultTree, label: "merge", log });
       log("[merge] dry-run: 全部门禁通过，未更新主分支");
       return { dryRun: true, mainRef, fastForward, newHead, resultTree, gateTouched, pushTarget: plannedTarget, postMergeChecks: gates.postMergeChecks };
-    }
-
-    const latestMain = resolveCommit(root, mainRef);
-    if (latestMain !== mainCommit) {
-      throw new MergeError(
-        `${mainRef} 在合并过程中前进了(${mainCommit.slice(0, 10)} -> ${latestMain.slice(0, 10)})，重新运行 harness merge 即可复用已有证据`,
-        "main_moved",
-      );
     }
 
     // 推送只看合并前主分支上的交付设置：开启推送的那次合并读到的还是 push 为 false，不推；

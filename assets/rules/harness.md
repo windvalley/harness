@@ -120,7 +120,9 @@
 每项验证结果的 `outcome` 与 `reasonCode` 区分通过、命令失败、已知阻塞和未执行；`not_run` 的 `blockedBy` 列出阻断它的检查 ID。
 普通非零记为 `command_failed`，不能据此猜测是断言或环境问题；恢复后重跑受影响检查，必需 `gate` 不得跳过。
 
-验证失败、评审拒绝、`review_stale`、合并冲突、`branch_name_rule_invalid`、`bad_commit_message`、`branch_commit_rule_invalid`、`branch_moved`、`main_moved` 这类拒绝由 Agent 按拒绝原因修改后重新 verify、review，再交付，不需要用户安排，也不向用户征询是否修复。
+验证失败、评审拒绝、`review_stale`、合并冲突、`branch_name_rule_invalid`、`bad_commit_message`、`branch_commit_rule_invalid`、`branch_moved`、`main_moved`、`merge_locked` 这类拒绝由 Agent 按拒绝原因修改后重新 verify、review，再交付，不需要用户安排，也不向用户征询是否修复。
+`main_moved` 先重新运行同一条交付命令：合并与同步在核对期间发现主分支前进时已经按新基线重放过一次，连续前进才会报这个码，直接重跑通常即可。
+`merge_locked` 表示另一个 `merge`、`submit` 或 `sync` 正在写主分支，命令会在配置的等待时间内自动重试；超时后重新运行同一条命令，不要改成绕过锁或手工更新主分支。
 `branch_name_rule_invalid` 只有在任务分支提议的规则有误时才由 Agent 修正；主分支上已生效的规则有误时，需要人修正主分支配置。
 `bad_branch_name` 先修正分支名称并核对验收清单路径，再查看 `status` 判断已有验证与评审是否仍有效，不因只改分支名而重复执行内容检查。
 修复只能改实现、测试或提交本身：任务分支放宽不了门禁，删测试、弱化断言、跳过检查同样不允许。

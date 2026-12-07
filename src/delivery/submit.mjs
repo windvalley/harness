@@ -1,4 +1,4 @@
-import { deliveryAt, deliverySettings, describeDelivery, loadGateProject, mainBranch, sameDelivery, trustedMainRef } from "../lib/config.mjs";
+import { DEFAULT_LOCK_WAIT_SECONDS, deliveryAt, deliverySettings, describeDelivery, loadGateProject, lockWaitSettings, mainBranch, sameDelivery, trustedMainRef } from "../lib/config.mjs";
 import { gitOk, isAncestor, refExists, repoRoot, resolveCommit, run } from "../lib/git.mjs";
 import { redact, tail } from "../lib/redact.mjs";
 import { appendLedger } from "../lib/store.mjs";
@@ -170,8 +170,8 @@ function submitError(error, progress, stage, failure) {
 }
 
 /** 门禁前已确认交付暂不可用时，保留已有请求的身份和推送进度。 */
-function recordPreflightFailure(root, progress, error, failure) {
-  const release = acquireLock(root);
+function recordPreflightFailure(root, progress, error, failure, { log, waitSeconds }) {
+  const release = acquireLock(root, { waitSeconds, log, label: "submit" });
   try {
     const previous = readSubmit(root, progress);
     const stage = resumeStage(previous);
@@ -220,11 +220,11 @@ function pushTaskBranch({ root, progress, initialTip, readRemote, checkBase, che
   }
 }
 
-function finishSubmit({ root, progress, mainRef, gates, checkLocal, log }) {
+function finishSubmit({ root, progress, mainRef, gates, checkLocal, log, waitSeconds }) {
   const { head, branch, provider, remote, repo, base } = progress;
   const options = { provider, branch, base: mainRef, repo, cwd: root };
   const label = platformOf(provider).label;
-  const release = acquireLock(root);
+  const release = acquireLock(root, { waitSeconds, log, label: "submit" });
   try {
     checkLocal();
     const previous = readSubmit(root, progress);
@@ -349,6 +349,9 @@ export async function submitTask({ cwd, branch, log = console.error }) {
 
   const branchCommit = resolveCommit(root, branch);
   const { settings, openedByBranch } = deliveryForSubmit({ project, root, branch, branchCommit });
+  const lockWait = lockWaitSettings(project.config);
+  if (lockWait.fallback) log(`[submit] merge.lockWaitSeconds 配置无效，按默认 ${DEFAULT_LOCK_WAIT_SECONDS} 秒等待`);
+  const lockOptions = { log, waitSeconds: lockWait.seconds };
   if (settings.mode !== "remote") {
     throw new MergeError(
       [
@@ -398,7 +401,7 @@ export async function submitTask({ cwd, branch, log = console.error }) {
   } catch (error) {
     const failure = submitFailure(error);
     if (failure === "git_login" || failure === "git_permission") {
-      throw recordPreflightFailure(root, target, error, failure);
+      throw recordPreflightFailure(root, target, error, failure, lockOptions);
     }
     throw error;
   }
@@ -409,7 +412,7 @@ export async function submitTask({ cwd, branch, log = console.error }) {
       `本地 ${mainRef}(${localMain.slice(0, 10)}) 与 ${settings.remote}/${mainRef}(${remoteBase.slice(0, 10)}) 不一致，不能提交。`,
       "base_stale",
     );
-    throw recordPreflightFailure(root, target, error, fastForward ? "base_stale" : "base_diverged");
+    throw recordPreflightFailure(root, target, error, fastForward ? "base_stale" : "base_diverged", lockOptions);
   }
 
   // 门禁核对与 merge 共用：本地主分支此刻等于远程主分支，核对结果对两者都成立。
@@ -437,7 +440,7 @@ export async function submitTask({ cwd, branch, log = console.error }) {
     resultTree,
     mergedHead: newHead,
   };
-  const { record, pushed, readyTransition } = finishSubmit({ root, progress, mainRef, gates, checkLocal, log });
+  const { record, pushed, readyTransition } = finishSubmit({ root, progress, mainRef, gates, checkLocal, log, waitSeconds: lockOptions.waitSeconds });
   if (openedByBranch) log(`[submit] 本分支开启了远程交付（${describeDelivery(settings)}），确认记录已存在`);
   // 放在日志末尾：Agent 常用 tail 截取输出，开头那行评审者摘要会被截掉。
   if (gates.review) log(`[submit] 汇报时写一行代码评审的评审者: ${reviewerSummary(gates.review)}`);
