@@ -410,15 +410,6 @@ describe("度量", () => {
     assert.equal(total.reviewCostMissing, 3);
   });
 
-  test("评审豁免按次数与累计轮数统计", () => {
-    const { total } = computeMetrics([
-      { at: at(5), event: "review.waive", rejectedRounds: 5 },
-      { at: at(6), event: "review.waive", rejectedRounds: 7 },
-    ]);
-    assert.equal(total.reviewWaivers, 2);
-    assert.equal(total.reviewWaivedRounds, 12);
-  });
-
   test("按周分组，无数据时比率为空", () => {
     const metrics = computeMetrics([
       { at: at(5), event: "merge" },
@@ -724,129 +715,8 @@ describe("评审轮次收敛", () => {
     assert.equal(calls, 2, "--fresh 强制重新评审");
   });
 
-  test("连续拒绝按新提交计数到阈值，status 交给人决定并提示先预览豁免", async () => {
-    const { reviewBranch, resolveReviewStall } = await import("../src/review/review.mjs");
-    const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 2 } };
-    const repo = setup({ project: { ".harness/config.json": config } });
-    repo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });
-    const finding = { severity: "high", file: "a.txt", summary: "输入会崩溃", scenario: "输入 x 时进程退出" };
-    const reviewer = () => ({ structured: { ...APPROVE, findings: [finding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
-
-    assert.equal(repo.cli("verify", "--branch", "task/a").status, 0);
-    const first = await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {} }));
-    assert.equal(first.consecutiveRejects, 1, "第一轮拒绝");
-    let status = JSON.parse(repo.cli("status", "--branch", "task/a", "--json").stdout);
-    assert.equal(status.codes.includes("review_rejected"), true, "未到阈值时仍按普通拒绝处理");
-
-    git(repo.root, "checkout", "-q", "task/a");
-    commit(repo.root, "fix: 第二轮修复\n\n- 补充校验", { "a.txt": "fixed-2\n" });
-    git(repo.root, "checkout", "-q", "main");
-    assert.equal(repo.cli("verify", "--branch", "task/a").status, 0);
-    const second = await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {} }));
-    assert.equal(second.consecutiveRejects, 2, "换新提交后继续累计");
-    const stall = resolveReviewStall(second, config.review);
-    assert.deepEqual(stall, { count: 2, sameCommit: 1, threshold: 2, fallback: false, stalled: true });
-
-    status = JSON.parse(repo.cli("status", "--branch", "task/a", "--json").stdout);
-    assert.equal(status.codes.includes("review_stalled"), true);
-    assert.equal(status.codes.includes("review_rejected"), false, "到阈值后不再当作普通拒绝");
-    const step = status.steps.find((item) => item.id === "review");
-    assert.match(step.detail, /连续 2 轮评审未通过/);
-    assert.match(step.detail, /Agent 直接运行 harness review waive --branch task\/a 预览/);
-    assert.doesNotMatch(step.detail, /waive.*--yes/);
-    assert.equal(status.reviewStall.canWaive, true);
-  });
-
-  test("同一提交反复 --fresh 重评时，连续轮次不叠加但单独计数，到上限后同样交给用户", async () => {
-    const { reviewBranch, resolveReviewStall, SAME_COMMIT_REJECT_LIMIT } = await import("../src/review/review.mjs");
-    const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 10 } };
-    const repo = setup({ project: { ".harness/config.json": config } });
-    repo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });
-    assert.equal(repo.cli("verify", "--branch", "task/a").status, 0);
-    const finding = { severity: "high", file: "a.txt", summary: "输入会崩溃", scenario: "输入 x 时进程退出" };
-    const reviewer = () => ({ structured: { ...APPROVE, findings: [finding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
-    const first = await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {} }));
-    const again = await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {}, fresh: true }));
-    assert.equal(first.consecutiveRejects, 1);
-    assert.equal(again.consecutiveRejects, 1, "同一提交重评不叠加连续轮次");
-    assert.equal(again.sameCommitRejects, 2, "同一提交被拒次数单独累计");
-
-    let last = again;
-    for (let i = 0; i < SAME_COMMIT_REJECT_LIMIT; i += 1) {
-      last = await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {}, fresh: true }));
-    }
-    const stalled = resolveReviewStall(last, config.review);
-    assert.equal(stalled.stalled, true, "同一提交被拒到上限后也停下，不能靠反复 --fresh 绕开阈值");
-    assert.equal(last.sameCommitRejects, SAME_COMMIT_REJECT_LIMIT + 2, "前面两次重评也计入同一提交的被拒次数");
-    const status = JSON.parse(repo.cli("status", "--branch", "task/a", "--json").stdout);
-    assert.equal(status.codes.includes("review_stalled"), true);
-    assert.match(status.steps.find((item) => item.id === "review").detail, /同一提交已被拒/);
-  });
-
-  test("豁免必须到阈值、由人记录；豁免后可合并，新提交后失效", async () => {
-    const { reviewBranch } = await import("../src/review/review.mjs");
-    const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 1 } };
-    const repo = setup({ project: { ".harness/config.json": config } });
-    repo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });
-    assert.equal(repo.cli("verify", "--branch", "task/a").status, 0);
-    const finding = { severity: "high", file: "a.txt", summary: "输入会崩溃", scenario: "输入 x 时进程退出" };
-    const reviewer = () => ({ structured: { ...APPROVE, findings: [finding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
-    await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {} }));
-
-    const preview = repo.cli("review", "waive", "--branch", "task/a");
-    assert.equal(preview.status, 0, preview.stderr);
-    assert.match(preview.stdout, /连续评审未通过: 1 轮/);
-    assert.match(preview.stdout, /由人在自己的终端执行：\.harness\/bin\/harness review waive --branch task\/a --yes/);
-
-    const merge = repo.cli("merge", "--branch", "task/a");
-    assert.notEqual(merge.status, 0);
-    assert.match(merge.stderr, /review_blocked/);
-
-    const waived = repo.cli("review", "waive", "--branch", "task/a", "--yes");
-    assert.equal(waived.status, 0, waived.stderr);
-    assert.match(waived.stdout, /已豁免分支 task\/a/);
-    const status = JSON.parse(repo.cli("status", "--branch", "task/a", "--json").stdout);
-    assert.equal(status.ready, true, JSON.stringify(status, null, 2));
-    assert.match(status.steps.find((item) => item.id === "review").detail, /豁免评审/);
-    const merged = repo.cli("merge", "--branch", "task/a");
-    assert.equal(merged.status, 0, merged.stderr);
-  });
-
-  test("豁免后又有新提交时不再覆盖，重新评审前不能合并", async () => {
-    const { reviewBranch } = await import("../src/review/review.mjs");
-    const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 1 } };
-    const repo = setup({ project: { ".harness/config.json": config } });
-    repo.branch("task/b", { "b.txt": "b\n", ".harness/acceptance/task-b.md": "- 验收\n" });
-    assert.equal(repo.cli("verify", "--branch", "task/b").status, 0);
-    const finding = { severity: "high", file: "b.txt", summary: "输入会崩溃", scenario: "输入 x 时进程退出" };
-    const reviewer = () => ({ structured: { ...APPROVE, findings: [finding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
-    await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/b", reviewer, log: () => {} }));
-    assert.equal(repo.cli("review", "waive", "--branch", "task/b", "--yes").status, 0);
-    git(repo.root, "checkout", "-q", "task/b");
-    commit(repo.root, "fix: 继续修复\n\n- 补充校验", { "b.txt": "fixed\n" });
-    git(repo.root, "checkout", "-q", "main");
-    assert.equal(repo.cli("verify", "--branch", "task/b").status, 0);
-    const after = repo.cli("merge", "--branch", "task/b");
-    assert.notEqual(after.status, 0);
-    assert.match(after.stderr, /缺少对该分支的独立评审/);
-  });
-
-  test("未到阈值的提交不能豁免", async () => {
-    const { reviewBranch } = await import("../src/review/review.mjs");
-    const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 3 } };
-    const repo = setup({ project: { ".harness/config.json": config } });
-    repo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });
-    assert.equal(repo.cli("verify", "--branch", "task/a").status, 0);
-    const finding = { severity: "high", file: "a.txt", summary: "输入会崩溃", scenario: "输入 x 时进程退出" };
-    const reviewer = () => ({ structured: { ...APPROVE, findings: [finding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
-    await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {} }));
-    const refused = repo.cli("review", "waive", "--branch", "task/a", "--yes");
-    assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /阈值 3 轮/);
-  });
-
   test("review.consecutiveRejects 写错时 status 与评审都不报错，按默认阈值处理并注明回退", async () => {
-    const { reviewBranch, DEFAULT_CONSECUTIVE_REJECTS, resolveReviewStall } = await import("../src/review/review.mjs");
+    const { reviewBranch, DEFAULT_CONSECUTIVE_REJECTS } = await import("../src/review/review.mjs");
     const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: "5" } };
     const repo = setup({ project: { ".harness/config.json": config } });
     repo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });
@@ -855,13 +725,11 @@ describe("评审轮次收敛", () => {
     const reviewer = () => ({ structured: { ...APPROVE, findings: [finding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
     const record = await withRepoEnv(repo, () => reviewBranch({ cwd: repo.root, branch: "task/a", reviewer, log: () => {} }));
     assert.equal(record.verdict, "reject", "写错的阈值不阻断评审本身");
-    const stall = resolveReviewStall(record, config.review);
-    assert.equal(stall.threshold, DEFAULT_CONSECUTIVE_REJECTS);
-    assert.equal(stall.fallback, true);
-    assert.equal(stall.stalled, false, "只有 1 轮，回退到默认阈值也不该马上停下");
+    assert.equal(record.consecutiveRejects, 1);
     const status = repo.cli("status", "--branch", "task/a", "--json");
     const parsed = JSON.parse(status.stdout);
-    assert.equal(parsed.codes.includes("review_rejected"), true, "写错的阈值不影响状态判定");
-    assert.doesNotMatch(status.stderr, /consecutiveRejects/, "配置写错不会让 status 报错");
+    assert.deepEqual(parsed.codes, ["review_rejected"], "回退默认阈值后第一轮仍阻断交付");
+    assert.match(parsed.steps.find((item) => item.id === "review").detail,
+      new RegExp(`review\\.consecutiveRejects 配置无效，按默认 ${DEFAULT_CONSECUTIVE_REJECTS} 轮处理`));
   });
 });

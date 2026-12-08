@@ -347,7 +347,7 @@ export function riskHints({ root, project, base, head, branch }) {
     }
   }
   if (risk.confirmReasons.length > 0) {
-    lines.push(`RISK 要人确认: ${risk.confirmReasons.join("；")}。验证与评审通过后，Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}`);
+    lines.push(`RISK 要人确认: ${risk.confirmReasons.join("；")}。验证与评审门禁不再阻塞时，Agent 先运行 harness confirm --branch ${branch} 展示摘要；${humanExecutes(`harness confirm --branch ${branch} --yes`)}`);
   }
   return lines;
 }

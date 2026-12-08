@@ -8,7 +8,6 @@ import { appendLedger } from "../lib/store.mjs";
 import { listEscalations } from "../escalate/escalate.mjs";
 import { approvalRecord, approvalState, planDirGlobs } from "../plan/plan.mjs";
 import { formatProgress, nextStageStep, stageProgress } from "../plan/stages.mjs";
-import { describeReviewStall, stalledReviewGuidance } from "../review/review.mjs";
 import { branchStatus } from "../status.mjs";
 import { bindingProblem, escalationBinding } from "../escalate/binding.mjs";
 import { readSession, saveSession } from "./session.mjs";
@@ -48,12 +47,13 @@ export function idleBlocksSetting(config) {
   return { limit: IDLE_BLOCKS_DEFAULT, fallback: true };
 }
 
-function nextStep(code, { branch, mainRef, evidenceNextStep }) {
+function nextStep(code, { branch, mainRef, evidenceNextStep, reviewLimit, steps }) {
+  const review = !reviewLimit && steps.find((step) => step.id === "review")?.state !== "skip" ? "、harness review" : "";
   switch (code) {
     case "branch_commit_rule_invalid":
-      return `修正 .harness/policy.json 的 commit-message 规则（与 config.json 的旧字段只留一处）并提交，再重新 harness verify、harness review --branch ${branch}`;
+      return `修正 .harness/policy.json 的 commit-message 规则（与 config.json 的旧字段只留一处）并提交，再重新 harness verify${review} --branch ${branch}`;
     case "bad_commit_message":
-      return `在任务分支改写不符合规范的提交信息（git commit --amend 或变基），再重新 harness verify、harness review --branch ${branch}`;
+      return `在任务分支改写不符合规范的提交信息（git commit --amend 或变基），再重新 harness verify${review} --branch ${branch}`;
     case "bad_branch_name":
       return "按 .harness/policy.json 的 branch-name 规则修正任务分支名称并核对验收清单路径，再运行 harness status --branch <修正后的分支名>；已有证据与评审仍有效时可复用";
     case "evidence_failed":
@@ -61,7 +61,7 @@ function nextStep(code, { branch, mainRef, evidenceNextStep }) {
     case "evidence_missing":
       return `harness verify --branch ${branch}`;
     case "evidence_incomplete":
-      return `按 status 列出的检查 ID 补验并用 harness attest 登记，再重新 harness verify、review --branch ${branch}`;
+      return `按 status 列出的检查 ID 补验并用 harness attest 登记，再重新 harness verify${review} --branch ${branch}`;
     case "review_rejected":
       return `按评审发现修复并提交，再重新 harness verify、harness review --branch ${branch}`;
     case "review_stale":
@@ -182,17 +182,9 @@ function owedBy({ project, root, branch, escalations, worktrees, sessionBranches
     }
     if (dirty.length > 0) {
       const sample = dirty.slice(0, 3).join("、") + (dirty.length > 3 ? " 等" : "");
-      return owed(`任务 Worktree 里有 ${dirty.length} 个文件没有提交（${sample}）`, "属于本任务的提交后 harness verify、harness review 并交付，不属于的清理掉或在回复里说明", `任务 Worktree 里有 ${dirty.length} 个文件没有提交`);
+      return owed(`任务 Worktree 里有 ${dirty.length} 个文件没有提交（${sample}）`, `属于本任务的提交后按 harness status --branch ${branch} 的提示验证和交付，不属于的清理掉或在回复里说明`, `任务 Worktree 里有 ${dirty.length} 个文件没有提交`);
     }
     return stageOwed({ project, root, branch, status, sessionBranches, owed });
-  }
-  // 评审已停滞时，即使新提交还缺验证，也先交给人决定，不再催 Agent 自动修复或重评。
-  if (status.reviewStall) {
-    const { branchCommit, reviewStall: stall } = status;
-    return humanResult(branch, `${describeReviewStall(stall)}；Agent 先说明评审卡住的验收条目与已尝试的修法；${stalledReviewGuidance({ branch, branchCommit, stall })}`);
-  }
-  if (status.codes.includes("review_waiver_stale")) {
-    return humanResult(branch, `独立评审的人工豁免已经失效（主分支改了本分支也改过的文件），需要你决定继续修复，还是由人重新运行 harness review waive --branch ${branch} 预览并确认豁免；不需要再补评`);
   }
   const pending = AGENT_STEPS.filter((code) => status.codes.includes(code));
   if (pending.length > 0) {
@@ -240,7 +232,7 @@ function stageOwed({ project, root, branch, status, sessionBranches, owed }) {
   return owed(`方案 ${progress.file} 还有后续阶段 ${next.id}（${next.title}）没有开始`, nextStageStep({ project, progress, mainRef: status.mainRef }), "方案还有后续阶段没有开始");
 }
 
-/** 进展指纹：分支顶端、阻塞项、欠项与任务 Worktree 里未提交文件的内容。两次结束之间指纹没变，说明没有进展。 */
+/** 进展指纹：分支顶端、正式拒绝轮次、阻塞项、欠项与未提交文件的内容。 */
 function fingerprint(owed, worktrees) {
   const parts = owed.map(({ branch, status, dirty, missing, next }) => {
     const path = worktrees.get(branch);
@@ -256,7 +248,7 @@ function fingerprint(owed, worktrees) {
       }
     }
     const postMerge = (status.postMerge?.completed ?? []).join(",");
-    return [branch, status.branchCommit, status.codes.join(","), postMerge, missing, next, hash.digest("hex")].join(":");
+    return [branch, status.branchCommit, status.codes.join(","), status.reviewRejects ?? 0, postMerge, missing, next, hash.digest("hex")].join(":");
   });
   return createHash("sha256").update(parts.sort().join("\n")).digest("hex");
 }

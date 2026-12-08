@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { acceptancePath, loadCurrentProject, loadGateProject, mainBranch } from "../lib/config.mjs";
-import { changedPaths, gitOk, run, runAsync, showBlob } from "../lib/git.mjs";
+import { changedPaths, gitOk, isAncestor, run, runAsync, showBlob } from "../lib/git.mjs";
 import { landedIn } from "../lib/landed.mjs";
 import { appendLedger, existingDataDir, readRecord, writeRecord } from "../lib/store.mjs";
 import { approvalState, formatRevisionSummary, revisionSummary } from "../plan/plan.mjs";
@@ -12,10 +12,9 @@ import { detectSessionModel } from "./session.mjs";
 import { runPlanProcess } from "./plan-process.mjs";
 import { splitAcceptance } from "../lib/acceptance.mjs";
 import { redact } from "../lib/redact.mjs";
-import { planChunkedDiff, assertChunkCoverage, integrationDiff } from "./chunks.mjs";
-import { assertBranchRule } from "../policy/branch-name.mjs";
+import { planChunkedDiff, assertChunkCoverage, chunkedRecordProblem, integrationDiff } from "./chunks.mjs";
+import { assertBranchRule, resolveBranchSource } from "../policy/branch-name.mjs";
 import { assertRequiredEvidence } from "../verify/required.mjs";
-import { reviewWaiverState } from "./waiver.mjs";
 
 export const REVIEW_KIND = "review";
 // diff 上限可以在 review.maxDiffChars 里调整；提交说明与文件统计各自另有上限，不挤占 diff 的额度。
@@ -23,10 +22,7 @@ export const DEFAULT_MAX_DIFF_CHARS = 300_000;
 // 分批局部评审同时启动的进程数上限：批次之间互不依赖，串行等待只会拖长拿到结论的时间。
 export const DEFAULT_CHUNK_CONCURRENCY = 4;
 const MAX_CHUNK_CONCURRENCY = 8;
-// 连续拒绝到第几轮交给用户决定：轮次按"每轮都是新提交"累计，同一提交重复评审不重复计数。
 export const DEFAULT_CONSECUTIVE_REJECTS = 6;
-// 同一提交被拒到这个次数就停下：反复 --fresh 重评同一份提交不会推进任何一版代码。
-export const SAME_COMMIT_REJECT_LIMIT = 3;
 const MAX_COMMIT_CHARS = 20_000;
 const MAX_STAT_CHARS = 20_000;
 
@@ -710,13 +706,10 @@ export function maxDiffChars(config = {}) {
   return value;
 }
 
-/** 连续拒绝到几轮时交给用户决定，取 review.consecutiveRejects，没配置时用默认值；写错时由调用方决定回退还是报错。 */
-export function rejectThreshold(config = {}) {
-  const value = config.consecutiveRejects ?? DEFAULT_CONSECUTIVE_REJECTS;
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`review.consecutiveRejects 必须是正整数，当前是 ${JSON.stringify(value)}`);
-  }
-  return value;
+export function reviewRoundLimit(config = {}) {
+  const value = config.consecutiveRejects;
+  const fallback = value !== undefined && (!Number.isSafeInteger(value) || value < 1);
+  return { threshold: fallback ? DEFAULT_CONSECUTIVE_REJECTS : value ?? DEFAULT_CONSECUTIVE_REJECTS, fallback };
 }
 
 /** 分批局部评审同时启动几个进程，取 review.chunkConcurrency，没配置时用默认值；超过上限按上限处理。 */
@@ -939,92 +932,51 @@ function findingKey(finding) {
   return `f-${createHash("sha256").update(normalized.join("\0")).digest("hex").slice(0, 16)}`;
 }
 
-export function branchReviewHistory(root, branch) {
+function branchReviewHistory(root, branchRef) {
   const dir = join(existingDataDir(root), "review-history");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
     .map((name) => {
       const found = readRecord(root, "review-history", name.slice(0, -".json".length));
-      return found.ok && found.record.branch === branch ? found.record : null;
+      return found.ok && found.record.branch === branchRef ? found.record : null;
     })
     .filter(Boolean)
     .sort((a, b) => String(a.reviewedAt).localeCompare(String(b.reviewedAt)));
 }
 
-// 分支名可能在交付后被复用；已经合入主分支的上一轮不属于新的任务。
-export function lastBranchReview(root, branch, mainRef) {
-  const latest = branchReviewHistory(root, branch).at(-1);
-  return latest && !landedIn(root, latest.reviewedCommit, mainRef) ? latest : null;
+// 同名分支复用、改写掉被评审的提交或记录损坏时，不延用上一轮的结论与计数。
+export function lastBranchReview({ root, branchRef, mainCommit, branchCommit }) {
+  const latest = branchReviewHistory(root, branchRef).at(-1);
+  if (!latest || !isAncestor(root, latest.reviewedCommit, branchCommit) || landedIn(root, latest.reviewedCommit, mainCommit)) return null;
+  const saved = readRecord(root, REVIEW_KIND, latest.reviewedCommit);
+  return saved.ok && saved.record.reviewedBranch === branchRef && saved.record.reviewedCommit === latest.reviewedCommit &&
+    saved.record.reviewedAt === latest.reviewedAt ? saved.record : null;
 }
 
-/**
- * 连续拒绝按轮次计数，不按发现指纹：每轮拒绝后重新评审时，替换掉的旧发现是否还是"同一个问题"由人判断，
- * 机械计数只回答"这个分支连续几轮没有通过、提交有没有确实变化"。
- * 通过一轮就把计数清零；同一提交重复评审不增加 consecutiveRejects，但单独累计 sameCommitRejects，
- * 否则反复 --fresh 重评同一份被拒的提交会永远到不了阈值，变成另一种停不下来的循环。
- */
-export function reviewProgress(previous, { rejected, branchCommit }) {
-  if (!rejected) return { consecutiveRejects: 0, sameCommitRejects: 0, lastRejectedCommit: null };
-  const sameCommit = previous?.lastRejectedCommit === branchCommit;
-  return {
-    consecutiveRejects: sameCommit ? (previous?.consecutiveRejects ?? 1) : (previous?.consecutiveRejects ?? 0) + 1,
-    sameCommitRejects: sameCommit ? (previous?.sameCommitRejects ?? 1) + 1 : 1,
-    lastRejectedCommit: branchCommit,
-  };
+function reachedReviewLimit(record, settings, branchCommit) {
+  const count = record?.consecutiveRejects;
+  if (record?.verdict !== "reject" || !Number.isSafeInteger(count) || count < settings.threshold ||
+    chunkedRecordProblem(record, { allowRejected: true })) return null;
+  return { ...settings, count, reviewedCommit: record.reviewedCommit, branchCommit };
 }
 
-/**
- * 连续拒绝达到 review.consecutiveRejects、或同一提交被拒达到 3 次时，由人决定继续修还是豁免评审交付，Agent 不再自动重跑。
- * 阈值配置非法时回退默认值并如实报告，不能让只读的 status 因为一个写错的配置直接报错。
- */
-export function resolveReviewStall(record, config = {}) {
-  let threshold;
-  let fallback = false;
-  try {
-    threshold = rejectThreshold(config);
-  } catch {
-    threshold = DEFAULT_CONSECUTIVE_REJECTS;
-    fallback = true;
-  }
-  const count = record?.consecutiveRejects ?? 0;
-  const sameCommit = record?.sameCommitRejects ?? 0;
-  return { count, sameCommit, threshold, fallback, stalled: count >= threshold || sameCommit >= SAME_COMMIT_REJECT_LIMIT };
+// 缺少当前提交的评审可以沿用同一任务达到上限的结果，签名失效或记录损坏则不允许。
+export function branchReviewLimit(previous, current, settings, branchCommit) {
+  if (current.ok ? previous?.signature !== current.record.signature : current.code !== "missing") return null;
+  return reachedReviewLimit(previous, settings, branchCommit);
 }
 
-/**
- * 评审停滞按分支判定，不要求当前提交已有正式评审：停滞之后 Agent 又提交的修复同样落在分支历史上。
- * canWaive 排除两种情况：当前提交的评审已通过（不需要豁免），以及当前提交的评审记录存在但校验失败（先查清再豁免）。
- */
-export function branchReviewStall({ root, branch, mainRef, config, review }) {
-  const record = review.ok ? review.record : lastBranchReview(root, branch, mainRef);
-  if (record?.verdict !== "reject") return null;
-  const stall = resolveReviewStall(record, config);
-  if (!stall.stalled) return null;
-  const canWaive = review.ok || review.code === "missing";
-  return { ...stall, reviewedCommit: record.reviewedCommit, canWaive };
+export function describeReviewLimit(limit) {
+  const reviewed = limit.reviewedCommit.slice(0, 10);
+  const scope = limit.reviewedCommit === limit.branchCommit
+    ? `提交 ${reviewed}`
+    : `最近评审提交 ${reviewed}，当前提交 ${limit.branchCommit.slice(0, 10)} 尚未评审`;
+  const fallback = limit.fallback ? "，配置无效，使用默认值" : "";
+  return `连续 ${limit.count} 轮评审未通过，达到评审轮次上限（${limit.threshold} 轮${fallback}）；${scope}`;
 }
 
-export function describeReviewStall(stall) {
-  const same = stall.sameCommit >= SAME_COMMIT_REJECT_LIMIT ? `（同一提交已被拒 ${stall.sameCommit} 次）` : "";
-  const fallback = stall.fallback ? `（review.consecutiveRejects 配置无效，按默认 ${stall.threshold} 轮处理）` : "";
-  return `同一分支已连续 ${stall.count} 轮评审未通过${same}${fallback}`;
-}
-
-export function stalledReviewGuidance({ branch, branchCommit, stall }) {
-  const reviewed = stall.reviewedCommit ? stall.reviewedCommit.slice(0, 10) : "";
-  const since = reviewed && reviewed !== branchCommit.slice(0, 10)
-    ? `最近正式评审的是 ${reviewed}，当前提交 ${branchCommit.slice(0, 10)} 是之后的新提交；`
-    : "";
-  if (stall.canWaive === false) {
-    return `停止自动修复与重评，待用户决定。${since}当前提交的评审记录无法核对，先查清原因（签名、密钥或记录损坏），不要直接豁免`;
-  }
-  return (
-    `停止自动修复与重评，待用户决定。${since}` +
-    `用户选择继续修复时，先运行 harness verify --branch ${branch}，再运行 harness review --branch ${branch} --fresh；` +
-    `用户选择豁免时，Agent 直接运行 harness review waive --branch ${branch} 预览并展示人工确认命令，不再补评`
-  );
-}
+export const REVIEW_LIMIT_NEXT = "停止因评审继续修复或重评；其余门禁满足后直接交付，并在收尾汇报中说明评审拒绝";
 
 export async function reviewBranch({ cwd, branch, log = console.error, reviewer = runReviewer, exploratory = false, fresh = false }) {
   const project = loadGateProject(cwd, { branch });
@@ -1034,31 +986,19 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   const config = project.config.review ?? {};
 
   const branchCommit = gitOk(root, ["rev-parse", "--verify", `${branch}^{commit}`]);
-  const baseCommit = gitOk(root, ["merge-base", mainRef, branchCommit]);
-  // 已由人豁免评审时不再启动评审者：豁免的语义就是这一版不再要求正式评审通过。
-  if (!exploratory) {
-    const waived = reviewWaiverState({ root, branch, branchCommit, mainCommit: gitOk(root, ["rev-parse", "--verify", `${mainRef}^{commit}`]) });
-    if (waived.usable) {
-      const error = new Error(
-        `分支 ${branch} 的独立评审已由人豁免（连续 ${waived.waiver.rejectedRounds} 轮未通过），不再启动评审；直接运行 harness merge --branch ${branch}`,
-      );
-      error.code = "review_waived";
-      error.preflight = true;
-      error.problems = [{ id: "review", code: error.code, reason: error.message }];
-      throw error;
-    }
-  }
-  const existing = !exploratory && !fresh ? readRecord(root, REVIEW_KIND, branchCommit) : null;
-  if (existing && !existing.ok) {
-    const stall = branchReviewStall({ root, branch, mainRef, config, review: existing });
-    if (stall) {
-      const error = new Error(`${describeReviewStall(stall)}；${stalledReviewGuidance({ branch, branchCommit, stall })}`);
-      error.code = "review_stalled";
-      error.preflight = true;
-      error.problems = [{ id: "review", code: error.code, reason: error.message }];
-      appendLedger(root, { event: "review.preflight", branch, taskId: `${branch}@${baseCommit}`, tree: branchCommit, code: error.code, problems: error.problems });
-      throw error;
-    }
+  const mainCommit = gitOk(root, ["rev-parse", "--verify", `${mainRef}^{commit}`]);
+  const baseCommit = gitOk(root, ["merge-base", mainCommit, branchCommit]);
+  const branchRef = resolveBranchSource(root, branch)?.ref ?? branch;
+  const previous = exploratory ? null : lastBranchReview({ root, branchRef, mainCommit, branchCommit });
+  const roundLimit = reviewRoundLimit(config);
+  const existing = exploratory ? null : readRecord(root, REVIEW_KIND, branchCommit);
+  const reached = existing ? branchReviewLimit(previous, existing, roundLimit, branchCommit) : null;
+  if (reached) {
+    const error = new Error(`${describeReviewLimit(reached)}；${REVIEW_LIMIT_NEXT}`);
+    error.code = "review_limit_reached";
+    error.preflight = true;
+    error.problems = [{ id: "review", code: error.code, reason: error.message }];
+    throw error;
   }
   const limit = maxDiffChars(config);
   const { text: diffText, collapsed } = reviewDiff(root, baseCommit, branchCommit, limit);
@@ -1069,7 +1009,8 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
     : null;
 
   const evidence = readRecord(root, "evidence", branchCommit);
-  if (!exploratory && (!evidence.ok || evidence.record.status !== "passed")) {
+  const needsEvidence = !exploratory && project.config.merge?.requireEvidence !== false;
+  if (needsEvidence && (!evidence.ok || evidence.record.status !== "passed")) {
     const code = evidence.ok ? "evidence_failed" : "evidence_missing";
     const error = new Error(`评审前必须先有通过的验证证据(${evidence.reason ?? evidence.record.status})，先运行 harness verify`);
     error.code = code;
@@ -1080,7 +1021,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   }
 
   const acceptance = readAcceptance({ project, root, branch, mainRef });
-  if (!exploratory) {
+  if (needsEvidence) {
     try {
       assertRequiredEvidence({
         project,
@@ -1106,7 +1047,8 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   // 同一提交已经有正式评审记录时直接复用：没有新提交，再跑一次只会得到同样的结论，白花时间与费用。
   // 复用必须放在证据与必需证据预检之后：检查定义变过之后，旧记录已经不能代表当前门禁。
   // 需要重新判断（例如怀疑上一次评审有误）时用 --fresh。
-  if (existing?.ok) {
+  if (!fresh && existing?.ok && existing.record.reviewedCommit === branchCommit &&
+    (existing.record.verdict === "approve" || previous?.reviewedCommit === branchCommit)) {
     log(`[review] 提交 ${branchCommit.slice(0, 10)} 已有正式评审结果，直接复用；需要重新评审时加 --fresh`);
     return existing.record;
   }
@@ -1227,18 +1169,9 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
     rejectionReasons.push("chunked_review_rejected");
   }
 
-  const previous = exploratory ? null : lastBranchReview(root, branch, mainRef);
-  const previousFindings = previous?.findings ?? [];
-  const progress = exploratory ? null : reviewProgress(previous, {
-    rejected: verdict !== "approve",
-    branchCommit,
-  });
-  const stall = progress ? resolveReviewStall(progress, config) : null;
+  const previousFindings = previous?.findingHistory ?? [];
+  const consecutiveRejects = verdict === "reject" ? (previous?.consecutiveRejects ?? 0) + 1 : 0;
   const previousByKey = new Map(previousFindings.map((item) => [item.findingKey, item]));
-  // 连续拒绝到阈值时不再自动进入下一轮：由人决定继续修还是豁免评审交付，评审记录照常写入。
-  if (stall?.stalled) {
-    log(`[review] ${describeReviewStall(stall)}（阈值 ${stall.threshold}），本轮结论仍然保留；停止自动修复与重评，是否继续修复或豁免评审交付由用户决定`);
-  }
   const currentFindings = structured.findings.map((item) => {
     const key = findingKey(item);
     const blocking = blockingFindings([item], blockSeverities).length > 0;
@@ -1259,7 +1192,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
     outcome: exploratory ? "exploratory" : "completed",
     verdict,
     rejectionReasons,
-    reviewedBranch: branch,
+    reviewedBranch: branchRef,
     reviewedCommit: branchCommit,
     baseCommit,
     requirementFit: structured.requirementFit,
@@ -1267,7 +1200,7 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
     findings: currentFindings,
     findingHistory,
     blocking,
-    ...(progress ?? {}),
+    ...(exploratory ? {} : { consecutiveRejects }),
     ...(chunked ? { reviewMode: "chunked", chunked } : {}),
     acceptanceSource: acceptance?.source ?? null,
     hadAcceptance: Boolean(acceptance),
@@ -1283,15 +1216,17 @@ export async function reviewBranch({ cwd, branch, log = console.error, reviewer 
   });
   if (!exploratory) {
     writeRecord(root, "review-history", `rh-${randomUUID()}`, {
-      branch,
+      branch: branchRef,
       reviewedCommit: branchCommit,
       baseCommit,
       verdict,
       rejectionReasons,
       findings: findingHistory,
-      ...progress,
+      consecutiveRejects,
       reviewedAt: record.reviewedAt,
     });
+    const reachedNow = reachedReviewLimit(record, roundLimit, branchCommit);
+    if (reachedNow) log(`[review] ${describeReviewLimit(reachedNow)}；${REVIEW_LIMIT_NEXT}`);
   }
   appendLedger(root, {
     event: "review",

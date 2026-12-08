@@ -70,6 +70,18 @@ describe("子命令帮助", () => {
     assert.match(clean.stdout, /--with-local-files/);
   });
 
+  test("独立评审不再提供人工豁免子命令", () => {
+    const repo = setup();
+    const help = repo.rawCli("review", "--help");
+    assert.equal(help.status, 0, help.stderr);
+    assert.doesNotMatch(help.stdout, /\bwaive\b/);
+    for (const flags of [[], ["--yes"]]) {
+      const result = repo.rawCli("review", "waive", "--branch", "task/a", ...flags);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /harness review --help/);
+    }
+  });
+
   test("未知命令带 --help 仍报未知命令", () => {
     const repo = setup();
     const result = repo.rawCli("nosuch", "--help");

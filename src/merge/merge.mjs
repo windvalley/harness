@@ -42,9 +42,8 @@ import { EVIDENCE_KIND, verify, verifyConfigDigest } from "../verify/verify.mjs"
 import { unresolvedStop } from "../stop/session.mjs";
 import { entryTouched, followUps } from "../install/followups.mjs";
 import { ensureHooksPath } from "../install/install.mjs";
-import { REVIEW_KIND, branchReviewStall, describeReviewStall, stalledReviewGuidance, reviewerSummary } from "../review/review.mjs";
-import { reviewWaiverState } from "../review/waiver.mjs";
-import { chunkedRecordProblem } from "../review/chunks.mjs";
+import { checkReviewGate, logDeliveryReview } from "../review/gate.mjs";
+import { reviewerSummary } from "../review/review.mjs";
 import { approvalState, assessRisk, formatRevisionSummary, planEnforced, reapprovalGuidance, revisionSummary } from "../plan/plan.mjs";
 import { assertRequiredEvidence, requiredEvidenceDefinitions } from "../verify/required.mjs";
 import { MERGE_TOKEN_ENV, mainUpdateToken } from "../githook.mjs";
@@ -270,19 +269,6 @@ export function reuseDecision({ project, root, evidence, mainCommit }) {
 }
 
 /**
- * 评审看到的是“评审基线..分支提交”的 diff。主分支之后改了同一批文件时，合并结果里这些文件的内容评审没有看过，
- * 即使三方合并没有文本冲突也不能沿用。返回两边都改过的文件。
- * 早期手写的评审记录可能没有 baseCommit，按分叉点计算，与评审当时算出的基线一致。
- */
-export function reviewStaleFiles({ root, review, mainCommit, branchCommit }) {
-  const base = review.baseCommit ?? gitOk(root, ["merge-base", mainCommit, branchCommit]);
-  const mainDelta = changedPaths(root, base, mainCommit);
-  if (mainDelta.length === 0) return [];
-  const branchFiles = new Set(changedPaths(root, base, branchCommit));
-  return mainDelta.filter((path) => branchFiles.has(path));
-}
-
-/**
  * 合并与提交共用的门禁核对。返回固定下来的三个对象：主分支提交、任务提交与预期合并结果的 tree。
  * 任何一项不满足都抛 MergeError，调用方不需要重复判断。
  */
@@ -337,7 +323,7 @@ export async function checkGates({ project, root, branch, log = console.error, l
   }
 
   // 风险：命中的信号各带自己的要求，取并集。
-  // 要人确认的风险信号放在证据与评审之后核对，免得人确认了一份随后验证失败、改完又要重新确认的版本；
+  // 要人确认的风险信号放在证据与评审门禁之后核对，免得人确认了一份随后验证失败、改完又要重新确认的版本；
   // 拒绝信息里同时列出其他还没满足的人工项，让人一次处理完。
   const risk = assessRisk({ root, project, base: baseCommit, head: branchCommit });
   const when = label === "submit" ? "提交前" : "合并前";
@@ -459,10 +445,8 @@ export async function checkGates({ project, root, branch, log = console.error, l
 
   // 证据：优先复用，只重跑被 main 前进波及的检查。合并与提交都要有绑定任务提交的证据。
   let evidenceRecord = null;
-  let reviewRecord = null;
   if (policy.requireEvidence !== false) {
     let evidence = readRecord(root, EVIDENCE_KIND, branchCommit);
-    let review = readRecord(root, REVIEW_KIND, branchCommit);
     const reuse = evidence.ok
       ? reuseDecision({ project, root, evidence: evidence.record, mainCommit })
       : { evidenceReusable: false, rerunChecks: [], configChanged: false };
@@ -495,7 +479,6 @@ export async function checkGates({ project, root, branch, log = console.error, l
         throw new MergeError(`验证未通过(${outcome.status})，已拒绝`, "verify_failed");
       }
       evidence = readRecord(root, EVIDENCE_KIND, branchCommit);
-      review = readRecord(root, REVIEW_KIND, branchCommit);
     }
 
     if (!evidence.ok || evidence.record.status !== "passed") {
@@ -515,65 +498,20 @@ export async function checkGates({ project, root, branch, log = console.error, l
     } catch (error) {
       throw new MergeError(`必需证据不完整(${error.code})：\n${error.message}`, "evidence_incomplete");
     }
-
-    if (policy.requireReview !== false) {
-      // 不只信 verdict：记录里存在阻断级发现时，即使评审写了 approve 也不能放行。
-      const blocking = review.ok ? (review.record.blocking ?? []) : [];
-      const reviewReusable =
-        review.ok &&
-        review.record.verdict === "approve" &&
-        review.record.reviewedCommit === branchCommit &&
-        blocking.length === 0 &&
-        !chunkedRecordProblem(review.record);
-      if (reviewReusable) {
-        const stale = reviewStaleFiles({ root, review: review.record, mainCommit, branchCommit });
-        if (stale.length > 0) {
-          throw new MergeError(
-            [
-              `主分支在评审之后改了本分支也改过的文件（${stale.length} 个），合并结果里这些文件的内容没有经过评审:`,
-              `  ${stale.slice(0, 12).join("\n  ")}`,
-              `在任务分支上 git merge ${mainRef}（或变基到 ${mainRef}）并提交，再重新运行 harness verify 与 harness review --branch ${branch}`,
-            ].join("\n"),
-            "review_stale",
-          );
-        }
-        log(`[${label}] 复用该分支已通过的独立评审，评审者: ${reviewerSummary(review.record)}`);
-      } else {
-        // 连续拒绝到阈值后，人在自己的终端记录的豁免可以替代这一份被拒的评审；豁免按提交绑定，
-        // 主分支无关的前进不改变交付内容，只有两边改了同一批文件才需要重新核对。
-        const waived = reviewWaiverState({ root, branch, branchCommit, mainCommit });
-        if (waived.usable) {
-          log(`[${label}] 该分支的独立评审已由人豁免（${waived.waiver.by}，连续 ${waived.waiver.rejectedRounds} 轮未通过），不再要求评审通过`);
-        } else if (waived.waiver) {
-          throw new MergeError(
-            `独立评审已被人工豁免，但豁免不再覆盖当前交付：${waived.reason}。由人重新运行 harness review waive --branch ${branch} 预览并确认后即可继续，不需要再补评`,
-            "review_waiver_stale",
-          );
-        } else {
-          const stall = branchReviewStall({ root, branch, mainRef, config: project.config.review ?? {}, review });
-          const guidance = stall
-            ? `${describeReviewStall(stall)}；${stalledReviewGuidance({ branch, branchCommit, stall })}`
-            : `${review.ok ? "修复后重新运行" : "运行"} harness review --branch ${branch}`;
-          throw new MergeError(
-            review.ok
-              ? `独立评审未通过：${chunkedRecordProblem(review.record) ?? review.record.verdict}，不能继续。${guidance}`
-              : `缺少对该分支的独立评审: ${review.reason}。${guidance}`,
-            review.ok ? "review_blocked" : "review_missing",
-          );
-        }
-      }
-      reviewRecord = review.ok ? review.record : reviewRecord;
-    }
   }
+
+  const reviewGate = checkReviewGate({ project, root, branch, mainRef, mainCommit, branchCommit });
+  if (reviewGate.code) throw new MergeError(reviewGate.detail, reviewGate.code === "review_rejected" ? "review_blocked" : reviewGate.code);
+  log(`[${label}] ${reviewGate.state === "ok" ? `复用该分支已通过的独立评审，评审者: ${reviewerSummary(reviewGate.record)}` : reviewGate.detail}`);
 
   if (risk.observed.length > 0) log(`[${label}] 风险观察（不拦截）: ${risk.observed.join("；")}`);
 
-  // 风险确认：证据与评审都通过之后再请人确认，确认绑定的是命中的敏感路径在这一版合并结果里的内容。
+  // 风险确认绑定这一版合并结果里的敏感路径内容。
   if (riskNeedsConfirm) {
     if (!riskConfirmed) {
       throw new MergeError(
         [
-          `本次改动命中高风险信号，验证与评审已通过，需要人在${when}确认一次。`,
+          `本次改动命中高风险信号，当前验证和评审门禁均已满足，需要人在${when}确认一次。`,
           ...risk.confirmReasons.map((item) => `  风险信号: ${item}`),
           `Agent 先运行 harness confirm --branch ${branch} 展示摘要。`,
           humanExecutes(`harness confirm --branch ${branch} --yes`),
@@ -600,7 +538,8 @@ export async function checkGates({ project, root, branch, log = console.error, l
     delivery: { before, after, changed: change.changed },
     evidence: evidenceRecord,
     postMergeChecks: evidenceRecord?.postMerge ?? [],
-    review: reviewRecord,
+    review: reviewGate.record,
+    reviewLimit: reviewGate.limit,
     approval,
     revisions,
     risk: { tier: risk.tier, confirmReasons: risk.confirmReasons, observed: risk.observed },
@@ -865,7 +804,7 @@ export async function mergeTask({ cwd, branch, dryRun = false, log = console.err
     if (dryRun) {
       // dry-run 只报告，不重放也不因核对期间主分支前进而拒绝；正式合并会在更新前按新基线重放。
       checkMainTarget({ project, mainRoot, mainCommit, resultTree, label: "merge", log });
-      log("[merge] dry-run: 全部门禁通过，未更新主分支");
+      log("[merge] dry-run: 全部门禁已满足，未更新主分支");
       return { dryRun: true, mainRef, fastForward, newHead, resultTree, gateTouched, pushTarget: plannedTarget, postMergeChecks: gates.postMergeChecks };
     }
 
@@ -912,8 +851,7 @@ export async function mergeTask({ cwd, branch, dryRun = false, log = console.err
     } catch {
       // 只是提示，读不到 Worktree 列表不影响合并结果。
     }
-    // 放在日志末尾：Agent 常用 tail 截取输出，开头那行评审者摘要会被截掉。
-    if (gates.review) log(`[merge] 汇报时写一行代码评审的评审者: ${reviewerSummary(gates.review)}`);
+    logDeliveryReview(gates, "merge", log);
 
     return { dryRun: false, mainRef, bootstrap, fastForward, newHead, resultTree, gateTouched, postMerge, postMergeChecks: gates.postMergeChecks, refresh, push, followUps: notes };
   } finally {

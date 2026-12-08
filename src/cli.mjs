@@ -21,11 +21,10 @@ import { testEvidenceChecks, testEvidenceProblems, testEvidenceScope } from "./v
 import { MergeError, mergeTask } from "./merge/merge.mjs";
 import { submitTask } from "./delivery/submit.mjs";
 import { syncTask } from "./delivery/sync.mjs";
-import { SAME_COMMIT_REJECT_LIMIT, describePlan, planReviewers, projectReviewConfig, projectReviewerNote, reviewBranch, reviewerLines } from "./review/review.mjs";
+import { describePlan, planReviewers, projectReviewConfig, projectReviewerNote, reviewBranch, reviewerLines } from "./review/review.mjs";
 import { reviewerCommand } from "./review/reviewers-cmd.mjs";
 import { loadLocalReviewers, reviewersFile } from "./review/reviewers.mjs";
 import { approveConfirm, confirmSummary, formatSummary } from "./confirm/confirm.mjs";
-import { approveReviewWaiver, reviewWaiver } from "./review/waiver.mjs";
 import { MISSING_CONTRACT, amendPlan, approvePlan, formatPlanSummary, planApprovalPreflight, planSummary, riskHints } from "./plan/plan.mjs";
 import { DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS, DEFAULT_PLAN_MAX_QUERIES, DEFAULT_PLAN_TIMEOUT_SECONDS, reviewPlan } from "./plan/planreview.mjs";
 import { checkCommitMessage, checkStaged, guardReference } from "./githook.mjs";
@@ -67,8 +66,7 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
   attest   --branch <名称> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]
                                                     登记已成功的外部检查，绑定检查定义与覆盖文件；合并后检查用 --at 指定被测的主分支提交
   review   --branch <名称> [--exploratory] [--fresh] [--json]
-                                                    独立评审；同一提交已有结果时直接复用，--fresh 强制重评（评审停滞时先等用户同意）；探索性结果与正式证据隔离
-  review   waive --branch <名称> [--yes]             预览分支的评审停滞与未评审改动；预览成功后 --yes 仅由人在自己的终端执行
+                                                    独立评审；同一提交复用结果，--fresh 可重评；达到连续拒绝上限后停止正式评审，探索性结果与正式证据隔离
   review-plan --branch <名称> [--all]               方案评审：只给建议，默认只展示 high 及以上，--all 展示全部
               [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]
                                                     总时限默认 ${DEFAULT_PLAN_TIMEOUT_SECONDS} 秒，单次默认 ${DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS} 秒，读仓库最多 ${DEFAULT_PLAN_MAX_QUERIES} 次
@@ -367,8 +365,6 @@ function printReviewerHint() {
 }
 
 async function cmdReview(argv) {
-  // 子命令形式：harness review waive --branch <名称> [--yes]
-  if (argv[0] === "waive") return cmdReviewWaive(argv.slice(1));
   const { values } = parseArgs({ args: argv, options: { branch: { type: "string" }, json: { type: "boolean", default: false }, exploratory: { type: "boolean", default: false }, fresh: { type: "boolean", default: false } } });
   if (!values.branch) {
     process.stderr.write("用法: harness review --branch <名称> [--fresh]\n");
@@ -596,49 +592,6 @@ async function cmdSync(argv) {
       return DELIVERY_EXIT[error.code] ?? 1;
     }
     throw error;
-  }
-}
-
-async function cmdReviewWaive(argv) {
-  const { values } = parseArgs({
-    args: argv,
-    options: { branch: { type: "string" }, yes: { type: "boolean", default: false }, note: { type: "string" } },
-  });
-  if (!values.branch) {
-    process.stderr.write("用法: harness review waive --branch <名称> [--yes] [--note 说明]\n");
-    return 2;
-  }
-  const branch = values.branch;
-  if (!values.yes) {
-    try {
-      const { branchCommit, stall, sinceLastReview } = reviewWaiver({ cwd: process.cwd(), branch });
-      print(`分支: ${branch}`);
-      print(`提交: ${branchCommit}`);
-      print(`连续评审未通过: ${stall.count} 轮（阈值 ${stall.threshold} 轮，或同一提交被拒 ${SAME_COMMIT_REJECT_LIMIT} 次；当前提交已被拒 ${stall.sameCommit} 次）`);
-      if (sinceLastReview) {
-        const kinds = `代码 ${sinceLastReview.codeFiles} 个、文档 ${sinceLastReview.docFiles} 个`;
-        print(
-          sinceLastReview.commits > 0
-            ? `最近正式评审: ${sinceLastReview.reviewedCommit.slice(0, 10)}；其后新增 ${sinceLastReview.commits} 个提交、${sinceLastReview.files} 个文件（${kinds}），这些内容未经正式评审`
-            : `最近正式评审: ${sinceLastReview.reviewedCommit.slice(0, 10)}（就是当前提交）`,
-        );
-      }
-      print("豁免后本次交付不再要求独立评审通过；证据、门禁确认与其他门禁照常生效，记录写进账本供事后审计。");
-      print(`\n以上为只读摘要。Agent 只展示摘要，对话同意不能代替人工豁免。\n${humanExecutes(`harness review waive --branch ${branch} --yes`)}`);
-      return 0;
-    } catch (error) {
-      process.stderr.write(`不能豁免: ${error.message}\n`);
-      return 1;
-    }
-  }
-  try {
-    const { record } = approveReviewWaiver({ cwd: process.cwd(), branch, note: values.note ?? "" });
-    print(`已豁免分支 ${branch} 在提交 ${record.branchCommit.slice(0, 12)} 上的独立评审（连续 ${record.rejectedRounds} 轮未通过，豁免人 ${record.by}）。`);
-    print(`接下来由 Agent 直接运行 harness merge --branch ${branch}；主分支之后若改了本分支也改过的文件，豁免会失效并要求人重新确认。`);
-    return 0;
-  } catch (error) {
-    process.stderr.write(`豁免失败: ${error.message}\n`);
-    return 1;
   }
 }
 
@@ -1654,7 +1607,7 @@ export async function main(argv) {
       case "attest":
         return cmdAttest(rest);
       case "review":
-        return cmdReview(rest);
+        return await cmdReview(rest);
       case "review-plan":
         return cmdReviewPlan(rest);
       case "merge":

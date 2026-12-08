@@ -494,7 +494,7 @@ Agent 开始任务前先判断分级，规则写在 `.harness/rules/core.md`，�
    改变目标或交付结果、删除或放宽验收底线、删除必需证据、扩大权限（新增依赖、外部写入、库表或数据迁移、破坏对外兼容、不可逆操作）都要先改核心契约，由你重新确认，只暂停依赖该决定的部分。
    交付汇报附上 harness 机械生成的修订摘要，你看完有异议再追加澄清。
    新发现且独立于交付的工作留待以后。
-   同一个问题连续三轮没有解决时停止重复尝试，说明阻塞及已尝试路径，并继续独立的已授权工作。
+   同一个问题连续三轮没有解决时停止重复尝试，说明阻塞及已尝试路径，并继续独立的已授权工作；独立评审的拒绝按 `review.consecutiveRejects` 处理，不适用这个通用次数。
    实现、提交、验证、按评审意见修改和交付不需要你逐步确认；上下文压缩或续接会话后，Agent 沿用已确定的分级与授权。
 
 改变行为的实施默认先红后绿，直接实施的任务同样如此。
@@ -823,14 +823,14 @@ harness merge  --branch feature/login   # 本地交付：核对证据与评审�
 - `merge` 在哪个 Worktree 里运行都可以，但主 Worktree 必须停在主分支，没有已跟踪文件的未提交改动，也没有进行中的 merge、rebase 或 cherry-pick 等 git 操作。
   未跟踪或忽略的文件只在与本次检出冲突时阻塞；不冲突的文件原样保留。
   只用一个目录工作时，合并前先切回主分支。
-- 合并有冲突时，在任务分支上 `git merge main` 解决冲突并提交，再重新 verify、review。
+- 合并有冲突时，在任务分支上 `git merge main` 解决冲突并提交，再按 `status` 补齐仍适用的门禁。
 - 合并后任务 Worktree 保留，需要时按下面的“清理任务 Worktree”清理。
 
 门禁拒绝时：
 
 - 验证入口失败先按下面的“验证入口受阻时”做最小诊断，区分缺失证据与目标行为失败。
   找到符合项目规则且覆盖同一验收行为的定向入口时，继续完成验证；必需 `gate` 仍须通过，不能用外部证据跳过它。
-- 验证失败、评审拒绝、`review_stale`、合并冲突、`branch_name_rule_invalid`、`bad_commit_message`、`branch_commit_rule_invalid`、`branch_moved`、`main_moved` 这类拒绝，由 Agent 按原因修改后重新 verify、review，再交付，不需要你安排。
+- 验证失败、未达上限的评审拒绝、`review_stale`、合并冲突、`branch_name_rule_invalid`、`bad_commit_message`、`branch_commit_rule_invalid`、`branch_moved`、`main_moved` 这类拒绝，由 Agent 按原因处理，按 `status` 补齐仍适用的门禁后交付，不需要你安排。
   `branch_name_rule_invalid` 只有在任务分支提议的规则有误时才由 Agent 修正；主分支上已生效的规则有误时，需要人修正主分支配置。
 - 修复只能改实现、测试或提交本身：任务分支放宽不了门禁，删测试、弱化断言、跳过检查也被项目规范禁止。
 - 涉及门禁或风险改动时由人核对合并结果后确认。
@@ -1181,23 +1181,27 @@ pnpm e2e --grep login > /tmp/e2e-login.md 2>&1 \
 
 ### 评审结论
 
-- 有 `high` 或 `critical` 级别的发现时拒绝，阻断级别可以用 `review.blockSeverities` 调整；没有阻断级发现时，评审进程即使写了 reject 也按通过处理。
-- 评审前必须有通过的验证证据。
-- 同一提交已有正式评审记录时直接复用，不重复调用评审者；需要复核上一次结论时加 `--fresh` 强制重评。
+- 主分支 `.harness/config.json` 中的 `merge.requireReview: false` 关闭独立评审门禁；缺少评审和已有拒绝均不阻止 `merge` 或 `submit`，仍可主动运行 `harness review`。
+  验证证据由 `merge.requireEvidence` 独立控制；该开关启用时，正式评审前必须有通过的验证及必需证据。
+- 有 `high` 或 `critical` 级别的发现时拒绝，阻断级别可以用 `review.blockSeverities` 调整。
+  需求符合度也可能导致拒绝，具体见评审结果的 `rejectionReasons`。
+- 同一提交已有可复用的正式评审记录时直接复用，不重复调用评审者；未达轮次上限时可用 `--fresh` 复核上一次结论。
 - 证据摘要会写明验证跑在哪个提交上、完成时间与本次评审的提交是否一致，评审据此核对“分支级 verify”这类验收条目。
-- 同一分支连续 `review.consecutiveRejects`（默认 6）轮评审未通过、且每轮都是新提交，或同一提交被拒达到 3 次时，`status` 显示 `review_stalled`，停止自动修复与重评，由人决定继续修还是豁免评审交付；状态里附最近几轮的阻断数趋势。
-  即使分支随后又有尚无有效正式评审的新提交，停滞状态仍然保留，收尾检查不会因为缺验证或评审继续催促。
-  `status --json` 的 `reviewStall.reviewedCommit` 是最近一次有效正式评审的提交，`reviewStall.canWaive` 表示分支达到停滞阈值、可以由人决定豁免。
-  用户明确同意继续修复时，先完成验证，再用 `harness review --branch <分支> --fresh` 执行正式评审。
-  反复 `--fresh` 重评同一份被拒的提交只累计“同一提交被拒次数”，不推进连续轮次，避免用重评绕开阈值。
-  `review.consecutiveRejects` 写错时回退默认值并在状态里注明，评审与 `status` 不因此报错。
-  用户选择豁免时，Agent 运行 `harness review waive --branch <分支>` 预览；停滞之后的新提交不需要先补评，预览会列出最近一次正式评审的提交与其后新增的提交数和文件数（区分代码与文档），只展示不代替人工判断。带 `--yes` 的命令只由人在自己的终端执行，`gate-self` 预设会拦下 Agent 的执行。
-  豁免绑定分支提交与主分支：分支有新提交要重新决定；主分支之后只改了与本分支无关的文件时豁免继续有效，两边改了同一批文件才失效并要求人重新预览确认。确认豁免后 Agent 直接 `harness merge`，不再自行启动新一轮评审；记录写进账本，验证、人工确认与其他门禁照常生效。
+- `review.consecutiveRejects` 设置最大连续正式拒绝轮次（默认 `6`）。
+  一次完成的正式拒绝计一轮，包括同一提交的 `--fresh` 重评；缓存复用、探索性评审和没有完成的评审不计，正式评审通过后清零。
+  设为非正整数时回退默认值并在 `status` 里注明。
+- 达到上限的正式结果仍为 `reject`，不再为评审继续修复、重评或请用户决定。
+  再次执行正式评审会返回 `review_limit_reached`，不启动评审者。
+  验证、风险确认、实施授权等其他门禁仍然生效，满足后直接 `merge` 或 `submit`。
+  `status --json` 的 `reviewRejects` 显示正式评审连续被拒的轮次。
+  达到上限时，`reviewLimit` 同时记录上限、最近一次评审和当前交付的提交；同一任务后续提交尚未评审时会明确提示，不把新提交标记为通过。
+  Agent 在收尾汇报中说明评审没有通过、拒绝轮次、原因与主要发现，供用户决定是否另开任务。
 - diff 上限默认 300000 字符，由主分支的 `review.maxDiffChars` 决定；不超过上限时仍用原来的单次评审（必要时将整文件删除只列路径和行数）。
 - 超出上限且删除折叠仍放不下时，自动在**同一个任务分支**执行多批独立评审：使用未经截断的原始 diff，按文件优先、超大文件按行边界分段；每批 diff 不超过上限的 72%，每段的源字符区间必须机械验证无重叠、无遗漏。
 - 各批之间互不依赖，按下 `review.chunkConcurrency`（默认 4，上限 8）并发启动评审进程；某一批失败后不再启动新批次，待在跑的批次结束后报出编号最小的那个失败，不写评审记录。并发只压缩等待时间，不改变结论、记录字段与覆盖率判定。
 - 所有分批完成后，执行一次全局集成与验收评审：提供完整文件清单、结构性摘录、各批问题及工程说明和原有验证证据，重点检查跨模块接口、权限、数据一致性和端到端行为。结构性摘录不是完整代码，评审者不得据此推断未展示的实现不存在。
-- 只有每批和全局评审都有效通过，覆盖率为 100%，且不存在阻断发现时，签名的独立评审记录才允许在 `merge` / `submit` 中复用；任一批失败、证据不全或超预算都按未完成处理，不会截断 diff 放行。
+- 只有各批和全局评审都有效结束且覆盖率为 100% 才算完整的一轮，任一批执行失败、证据不全或超预算都不计入轮次。
+  完整记录有阻断发现时仍为拒绝，只有达到上限才不再阻断交付；不能截断 diff 当作完整评审。
 - 单个原始行仍超过可用分批预算时会明确拒绝（例如严重压缩或异常生成的文本），需要调整生成内容，或经人确认在主分支审慎增加上限；本功能不更改实施授权和交付模式。
 - 评审还会拿到合并基线之后的提交说明（不含合并提交）和每个文件的增删行数；提交说明标明是实现方自述，只用来理解意图，说法与 diff 不符时评审会报出来。
 - 评审进程失败时报出真实原因：设了预算上限而花费超出时说明已花多少，并建议拆小分支或调高预算；其他失败同时列出评审进程的 stdout 与 stderr。
@@ -1474,7 +1478,7 @@ HARNESS_MAIN_BYPASS=1 git merge --ff-only origin/main
 
 ### 例外上报
 
-遇到需要人拍板的情况（需求有歧义、必要验证经最小诊断仍不可行、在交付设置授权范围之外推送、创建或更新远程 MR、部署或生产操作、同一个问题连续三轮没有解决），Agent 用上报把决定交给人。
+遇到需要人拍板的情况（需求有歧义、必要验证经最小诊断仍不可行、在交付设置授权范围之外推送、创建或更新远程 MR、部署或生产操作、非独立评审的同一个问题连续三轮没有解决），Agent 用上报把决定交给人。
 入口失败与可选检查未执行不自动触发上报；先按“验证入口受阻时”确认仍缺的必要证据：
 
 ```bash
@@ -1720,14 +1724,15 @@ node "$harness_source/bin/harness.mjs" install --recover --abandon   # 不改项
 | `mainBranch` | 按仓库检测 | 主分支名，只能是 `main` 或 `master` |
 | `verify.timeoutSeconds` | `1800` | 单项检查的超时秒数 |
 | `verify.failFast` | `true` | 一项检查失败后不再执行后面的检查 |
-| `merge.requireEvidence` | `true` | 合并要求验证证据；设为 `false` 时连评审也不再要求 |
-| `merge.requireReview` | `true` | 合并要求通过的独立评审 |
+| `merge.requireEvidence` | `true` | 交付和正式评审前要求验证证据；设为 `false` 不影响独立评审门禁 |
+| `merge.requireReview` | `true` | 交付前启用独立评审门禁；设为 `false` 后，缺评审或评审拒绝均不阻塞交付 |
 | `merge.commitMessagePattern` | 旧字段，不再生成 | 提交信息格式改成 `policy.json` 的 `commit-message` 规则，见“提交信息”；留着时与它取并集，规则里写了结构化字段就冲突 |
 | `merge.forbidMessagePatterns` | 旧字段，不再生成 | 同上 |
 | `merge.subjectPrefix` | `"Merge: "` | 三方合并时生成的合并提交的标题前缀 |
 | `merge.postMergeCommand` | `null` | 合并后在主 Worktree 执行的命令数组；失败时 `merge` 退出码为 3 |
 | `merge.lockWaitSeconds` | `120` | `merge`、`submit` 与 `sync` 共用合并锁，拿不到时最多等多少秒再以 `merge_locked` 拒绝；`0` 表示立即拒绝，写错时按默认值并提示 |
-| `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端”；`consecutiveRejects` 默认 `6`，同一分支连续多少轮未通过后停止自动重试、交给人决定；写错时回退默认值 |
+| `review.consecutiveRejects` | `6` | 最大连续正式评审拒绝轮次；达到后不再重评，其余门禁满足即可交付；取正整数 |
+| 其他 `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端” |
 | `intent.mode` | `checklist` | 验收清单：`checklist` 有则核对，`required` 没有不能合并，`off` 不提示 |
 | `intent.dir` | `acceptance` | 清单目录，位于 `.harness/` 下 |
 | `intent.plan.maxLines` | `500` | 直接实施的代码改动上限，按新增加删除的行数算；纯空白调整与原样改名不计 |
@@ -2311,10 +2316,11 @@ harness reviewer set mine --client command --command-json '["my-reviewer","--jso
 显示的 effort 是评审时的配置值，不是客户端回报的实际运行强度；claude 的实际模型能从回报里读到，effort 读不到。
 
 `harness merge` 和 `harness submit` 复用已通过的评审时，日志里写出“评审者: …”一行。
-两条命令在日志最后还会再写一行“汇报时写一行代码评审的评审者: …”，用 `tail` 截取输出时也不会丢。
+两条命令在日志末尾给出实际采用的评审者摘要，用 `tail` 截取输出时也不会丢。
+达到轮次上限时，收尾日志同时给出拒绝原因与主要阻断发现；PR/MR 描述只标明未通过，不附拒绝发现详情。
 harness 直接运行时保证自身退出码，普通 `harness ... | tail` 的退出码由 shell 的最后一个命令决定，可能把失败变成 0。
 需要截断时，Bash 用 `set -o pipefail` 或检查 `PIPESTATUS`，zsh 检查 `pipestatus`；长任务续接优先使用 `review --json` 和 `status --json`，不要解析截断后的自然语言结论。
-Agent 完成任务后的汇报里要带一行代码评审的评审者，方案评审跑过的再带一行，内容照抄上述摘要。
+代码评审跑过的，Agent 完成任务后的汇报里要带一行评审者，方案评审跑过的再带一行，内容照抄上述摘要。
 这条要求同时写在 `core.md` 和 `harness.md`：`core.md` 每次任务开始都会读，`harness.md` 有格式细则。
 这样你能直接看到评审用了哪个客户端、模型和 effort，需要时用 `harness reviewer set` 调整。
 客户端报的实际模型是它自己回报的名字，网关是否如实路由要看网关，所以端点主机也一并记录。
@@ -2514,7 +2520,7 @@ Agent 应以实际门禁与交付输出为准，不能因通知失败重复执�
 | `verify [--branch <分支>] [--head <ref>] [--base <ref>] [--plan] [--no-reuse] [--json]` | 验证并写签名证据；`--plan` 只列计划，`--no-reuse` 不复用已有结果，`--json` 输出 JSON |
 | `verify --check <检查ID> [--branch <分支>] [--committed] [--json]` | 定向调试验证，默认读取当前工作区；只写独立调试记录，不作为正式证据 |
 | `attest --branch <分支> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]` | 登记已成功的外部 `extended` 检查，绑定检查定义与覆盖文件；合并后检查用 `--at` 指定被测的主分支提交，并关闭对应义务 |
-| `review --branch <分支> [--exploratory] [--json]` | 独立评审；探索性结果与正式证据隔离，`--json` 输出结构化结论与拒绝原因 |
+| `review --branch <分支> [--fresh] [--exploratory] [--json]` | 独立评审；上限前可用 `--fresh` 重评，探索性结果与正式证据隔离，`--json` 输出结构化结论与拒绝原因 |
 | `review-plan --branch <分支> [--all] [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]` | 方案评审，实时报告进度与回退，默认只展示 high 及以上的发现，见“方案评审” |
 | `reviewer list`、`set`、`remove`、`prefer`、`test` | 管理本机评审者：客户端、模型、推理强度、端点与 key，见“独立评审的后端” |
 | `status [--branch <分支>] [--json]` | 只读汇总还差哪几步才能交付，默认看当前分支；已合入但合并后验收待完成时退出码为 1 |
@@ -2609,7 +2615,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | 运行 `confirm --yes` 后主分支没有新提交 | 确认只记录，不合并；告诉 Agent 已确认，让它按交付方式继续：本地交付完成合并，远程交付提交 PR/MR |
 | `harness:tdd-red` 失败 | 看失败输出里的原因：没有新增或修改测试，就补会先失败的测试；测试在还原实现后仍然通过，说明它对旧实现也成立，要改成真正约束新行为的断言；测试在当前实现上就不通过，先修测试。行为不变的重构在提交信息里写 `Tdd-Waiver: 原因`，不要为了过检查凑一个对旧实现也成立的测试 |
 | `harness:changed-line-coverage` 失败 | 输出里列出了没被执行的改动行：补测试覆盖它们；整个文件“不在覆盖率报告里”时，检查覆盖率命令是否包含该文件，没有可执行代码的文件用 `include.exclude` 排除；不要靠调低 `threshold` 或改成 `observe` 过关，这类改动要人确认 |
-| `risk_unconfirmed` | 改动命中了 `risk.paths` 的敏感路径，验证与评审已通过；Agent 展示 `harness confirm --branch <分支>` 摘要，由人在自己的终端执行 `harness confirm --branch <分支> --yes`，之后让 Agent 重新运行交付命令 |
+| `risk_unconfirmed` | 改动命中了 `risk.paths` 的敏感路径，验证与评审门禁不再阻塞；Agent 展示 `harness confirm --branch <分支>` 摘要，由人在自己的终端执行 `harness confirm --branch <分支> --yes`，之后让 Agent 重新运行交付命令 |
 | `plan_unapproved` | 大改动还没有实施授权记录；补齐方案后由 Agent 照录用户原话执行 `approve --yes` |
 | `plan_reconfirm` | 已授权，但核心契约或旧式验收清单在授权后改过，原因带上具体条目差异。实施照常继续，交付前由人针对最终内容执行 `--confirm-contract`；删除本来不可执行的必需证据声明不算 |
 | `evidence_incomplete` | 核心契约或验收清单声明的必需证据缺失或过期；按检查 ID 和 `howToVerify` 补验并用 `attest` 登记，再重新 verify、review 和交付。评审预检阶段不会调用评审者 |
@@ -2619,6 +2625,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | 写代码时被 `plan-before-code` 拦截 | 任务分支里有核心契约但还没有授权记录；用户还没同意就停下等，已经同意就按上一条记录；只是借用了 `docs/changes/` 下的旧方案时，把它移出这次改动 |
 | Claude Code 提示 `Stop hook error occurred` | 收尾检查拦下了结束：Claude Code 把所有拦下结束的 `Stop` 钩子都这样提示，原因在 `Stop hook feedback` 里，Agent 会按它接着做，不是门禁出错 |
 | `review_missing` 或 `review_blocked` | 运行 `harness review`；被拒时按发现修复，提交后重新 verify、review |
+| `review_limit_reached` | 评审达到连续拒绝上限，不再重评；其他门禁满足后直接交付，在收尾汇报中说明拒绝轮次、原因和主要发现 |
 | `没有评审者给出结论` | 本机评审者都不可用或都失败了，错误里逐条列出原因；`harness reviewer list` 查看，`harness reviewer set` 补全，`harness reviewer test <名称>` 确认能用 |
 | 想换评审用的模型或接第三方网关 | 在本机用 `harness reviewer set`，不需要提交，见“独立评审的后端” |
 | 验证结果是 `incomplete` | 先看各检查的 `reasonCode` 与 `blockedBy`；缺依赖时补齐依赖，必验路径缺覆盖时修正检查映射，再重跑受影响检查 |

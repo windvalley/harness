@@ -20,7 +20,7 @@
 
 <script src="assets/docs.js?v=acdbbf2b96" defer></script>
 </head>
-<body data-page="principles" data-index="c515eb4110">
+<body data-page="principles" data-index="2cf9811915">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -233,9 +233,9 @@
     <p>上面三种钩子在过程中当场纠正，一个任务能不能进入主分支，则由交付前的一串步骤决定。其中实施授权、验证、外部证据登记、评审和门禁确认由 harness 命令执行，每一步都会留下一条<a href="architecture.html#signing">签名记录</a>，并且<strong>绑定到具体的内容</strong>上；实现与提交由编辑工具和 git 完成，远程交付时的合并由平台执行。自动检查与独立评审绑定分支提交；外部证据绑定检查定义和它覆盖的文件；合并后证据绑定实际集成结果。相关内容变化后旧证据失效，无关文档变化则不必重验。这样核对的永远是“这一份代码”的证据，而不是“某个时候跑过一次”。</p>
     <figure>
       <div class="diagram">
-        <svg viewBox="0 18 900 500" role="img" aria-label="任务生命周期：合并前依次经过授权、实现提交、verify、review、按需 confirm 和交付；外部 extended 检查成功后由 attest 登记并交给 review；本地 merge 或远程平台合入并 sync 后进入 main；配置合并后检查时，再执行 post-merge，成功后用 attest 登记并完成。验收失败则保持待完成，新建修复分支，重新实现、验证、评审、合入并验收，形成修复闭环。相关记录分别绑定验收清单、分支提交、检查覆盖文件、合并结果或实际集成结果。">
+        <svg viewBox="0 18 900 500" role="img" aria-label="任务生命周期：合并前依次经过授权、实现提交、verify、按配置 review、按需 confirm 和交付；外部 extended 检查成功后由 attest 登记并交给 review；本地 merge 或远程平台合入并 sync 后进入 main；配置合并后检查时，再执行 post-merge，成功后用 attest 登记并完成。验收失败则保持待完成，新建修复分支，重新实现、验证、按需评审、合入并验收，形成修复闭环。相关记录分别绑定验收清单、分支提交、检查覆盖文件、合并结果或实际集成结果。">
           <path class="d-line dash" d="M455,96 C455,40 197,40 197,96" marker-end="url(#ar)"/>
-          <text class="d-l" x="326" y="36" text-anchor="middle">被拒或再提交：重新评审，证据按内容核对</text>
+          <text class="d-l" x="326" y="36" text-anchor="middle">未达评审上限时：按状态提示修复、重评</text>
           <path class="d-line dash" d="M680,98 C680,58 735,58 735,98" marker-end="url(#ar)"/>
           <text class="d-l" x="707" y="50" text-anchor="middle">主分支前进：只重跑被波及的检查</text>
 
@@ -251,9 +251,9 @@
           <text class="d-t" x="332" y="124" text-anchor="middle">verify</text>
           <text class="d-s" x="332" y="143" text-anchor="middle">签名证据</text>
           <line class="d-line" x1="385" y1="128" x2="401" y2="128" marker-end="url(#ar)"/>
-          <rect class="d-box" x="405" y="100" width="100" height="56" rx="8"/>
+          <rect class="d-box opt" x="405" y="100" width="100" height="56" rx="8"/>
           <text class="d-t" x="455" y="124" text-anchor="middle">review</text>
-          <text class="d-s" x="455" y="143" text-anchor="middle">独立评审</text>
+          <text class="d-s" x="455" y="143" text-anchor="middle">按配置评审</text>
           <line class="d-line" x1="505" y1="128" x2="521" y2="128" marker-end="url(#ar)"/>
           <rect class="d-box opt" x="525" y="100" width="110" height="56" rx="8"/>
           <text class="d-t" x="580" y="124" text-anchor="middle">confirm</text>
@@ -392,16 +392,18 @@
     <h2 tabindex="-1" id="review">独立评审</h2>
     <p>写代码的 Agent 很难客观评价自己的改动。<code>review</code> 启动一个<strong>不了解实现过程</strong>的评审进程，只给它评审材料：验收清单、验证证据摘要、提交说明、改动文件统计和 diff，从“需求符合度”和“工程质量”两个维度给出结论。</p>
     <ul>
+      <li>主分支配置 <code>merge.requireReview: false</code> 可关闭独立评审门禁；验证证据与其他门禁仍独立生效，也可以主动发起评审。</li>
       <li>评审者在本机配置（<code>harness reviewer</code>，文件是 <code>~/.config/harness/reviewers.json</code>，不进仓库）：每个评审者指定客户端（<code>claude</code>、<code>codex</code> 或任意命令）、模型、推理强度，<code>claude</code> 还可以指定第三方端点和 key。换模型不需要提交，也不触发门禁确认。</li>
       <li>可以列多个评审者：前一个失败（鉴权、限流、超时）就换下一个，给出结论就停，被拒后不会换人重评。默认优先使用与当前会话模型不同的评审者，评审和实现不共用同一套盲点。</li>
       <li>从 Claude Code 桌面端这类宿主里运行时，宿主注入的托管登录开关不会传给 <code>claude</code> 评审进程，评审者始终用自己的端点与 key。</li>
       <li>没有本机文件时按项目配置里的旧字段运行：本机有 <code>claude</code> 就用它，否则用 <code>codex</code>。</li>
       <li><code>claude</code> 不开放任何工具、不加载项目设置；<code>codex</code> 与 <code>command</code> 在空的临时目录里运行，读不到项目文件。</li>
-      <li>评审记录写明由谁、用什么模型、什么端点完成，<code>harness status</code> 与 PR/MR 描述里都能看到。</li>
-      <li>有 <code>high</code> 或 <code>critical</code> 级别的发现时拒绝合并，级别可以用 <code>review.blockSeverities</code> 调整。</li>
+      <li>评审记录写明由谁、用什么模型、什么端点完成。评审端点只在本机展示，不写入 PR/MR 描述。</li>
+      <li>有 <code>high</code> 或 <code>critical</code> 级别的发现时评审拒绝，阻断级别可以用 <code>review.blockSeverities</code> 调整。</li>
       <li>提交说明标明是实现方自述，只用来理解意图；说法与 diff 不符时，评审会作为发现报出来。</li>
-      <li>diff 超过 <code>review.maxDiffChars</code>（默认 300000 字符）时拒绝评审，并按目录给出拆分建议。</li>
+      <li>diff 超过 <code>review.maxDiffChars</code>（默认 300000 字符）且无法通过折叠整文件删除缩短时，自动分批评审再做全局集成评审；完整结束且覆盖全部 diff 才计一轮。</li>
       <li>有验收清单 <code>.harness/acceptance/&lt;分支名&gt;.md</code> 时评审逐条核对，需求符合度为 <code>unknown</code> 或 <code>unmet</code> 都会被拒绝。</li>
+      <li>连续正式拒绝达到 <code>review.consecutiveRejects</code>（默认 6）后，保留拒绝结论，不再因评审修复或重评。其他门禁满足后直接交付，在收尾汇报中说明轮次、拒绝原因和主要发现。</li>
     </ul>
 
     <h2 tabindex="-1" id="plan-first">任务分级与实施授权</h2>

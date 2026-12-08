@@ -148,10 +148,11 @@ export function integrationDiff(plan, maxChars = 80_000) {
   return result;
 }
 
-/** 签名记录的附加自检；所有条件成立才有资格被旧合并门禁复用。 */
-export function chunkedRecordProblem(record) {
+/** 分批评审必须完整覆盖；只有核对拒绝轮次时才接受完整的拒绝结果。 */
+export function chunkedRecordProblem(record, { allowRejected = false } = {}) {
   if (record?.reviewMode !== "chunked") return null;
   const info = record.chunked;
+  const validVerdict = (verdict) => verdict === "approve" || (allowRejected && verdict === "reject");
   if (!info || info.version !== 1 || !info.coverage?.complete ||
     !Number.isSafeInteger(info.coverage.totalChars) || info.coverage.totalChars <= 0 ||
     info.coverage.coveredChars !== info.coverage.totalChars ||
@@ -164,13 +165,13 @@ export function chunkedRecordProblem(record) {
   if (info.chunks.some((chunk, i) => chunk.index !== i || chunk.status !== "complete" ||
     !Number.isInteger(chunk.fragments) || chunk.fragments <= 0 ||
     !Number.isInteger(chunk.chars) || chunk.chars <= 0 ||
-    chunk.verdict !== "approve")) {
+    !validVerdict(chunk.verdict))) {
     return "部分代码批次尚未有效评审通过";
   }
   if (info.chunks.reduce((sum, chunk) => sum + chunk.fragments, 0) !== info.coverage.fragments) {
     return "分批评审的分片数量与完整性记录不一致";
   }
-  if (info.integration?.status !== "complete" || info.integration.verdict !== "approve") {
+  if (info.integration?.status !== "complete" || !validVerdict(info.integration.verdict)) {
     return "全局集成评审没有有效通过";
   }
   return null;

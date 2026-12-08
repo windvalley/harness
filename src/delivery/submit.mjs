@@ -4,7 +4,8 @@ import { redact, tail } from "../lib/redact.mjs";
 import { appendLedger } from "../lib/store.mjs";
 import { MergeError, acquireLock, checkGates, planMergeResult } from "../merge/merge.mjs";
 import { writeObligations } from "../verify/obligation.mjs";
-import { reviewerSummary } from "../review/review.mjs";
+import { logDeliveryReview } from "../review/gate.mjs";
+import { describeReviewLimit, reviewerSummary } from "../review/review.mjs";
 import { fetchRemoteMain, pushCommit, remoteBranchTips } from "./remote.mjs";
 import { createRequest, findOpen, managedSection, matchesManagedSection, platformFailureAdvice, platformOf, platformRepo, platformStatus, replaceManagedSection, updateRequest } from "./platform.mjs";
 import { readSubmit, saveSubmit } from "./record.mjs";
@@ -83,7 +84,7 @@ function validSource({ root, branch, mainRef }) {
   }
 }
 
-function describeGates({ evidence, review, approval, revisions = [], risk }) {
+function describeGates({ evidence, review, reviewLimit, approval, revisions = [], risk }) {
   const lines = [];
   const checks = evidence?.checks ?? [];
   const passed = checks.filter((item) => item.exit === 0 && !item.skipped);
@@ -93,7 +94,9 @@ function describeGates({ evidence, review, approval, revisions = [], risk }) {
   for (const item of evidence?.postMerge ?? []) lines.push(`  - 合并后验收 ${item.id}: ${item.howToVerify}（平台合入并 sync 后完成）`);
   for (const item of evidence?.notExecuted ?? []) lines.push(`  - 未执行 ${item.id}: ${item.reason}`);
   for (const item of evidence?.advisory ?? []) lines.push(`  - 咨询项 ${item.id}: ${item.hint}`);
-  if (review) {
+  if (reviewLimit) {
+    lines.push(`- 独立评审: ${describeReviewLimit(reviewLimit)}，本次交付不代表评审通过`);
+  } else if (review) {
     lines.push(
       `- 独立评审: ${review.verdict}（需求符合度 ${review.requirementFit?.rating ?? "?"}，工程质量 ${review.engineeringQuality?.rating ?? "?"}，清单来源 ${review.acceptanceSource ?? "无"}）`,
       `  - 评审者: ${reviewerSummary(review, { forPlatform: true })}`,
@@ -102,7 +105,7 @@ function describeGates({ evidence, review, approval, revisions = [], risk }) {
       if (finding.severity === "info") continue;
       lines.push(`  - ${finding.severity}: ${finding.title ?? finding.summary ?? ""}`.trimEnd());
     }
-  }
+  } else lines.push("- 独立评审: 门禁已关闭");
   // 旧记录里的原话可能是未脱敏写入的，写进会发到平台之前再遮一次。
   lines.push(`- 实施授权: ${approval ? redact(approval) : "本任务不需要（未写方案、改动未超过阈值）"}`);
   if (revisions.length > 0) {
@@ -113,7 +116,7 @@ function describeGates({ evidence, review, approval, revisions = [], risk }) {
   return lines;
 }
 
-export function sectionBody({ branch, branchCommit, baseCommit, baseRef, resultTree, gateTouched, evidence, review, approval, revisions, risk }) {
+export function sectionBody({ branch, branchCommit, baseCommit, baseRef, resultTree, gateTouched, evidence, review, reviewLimit, approval, revisions, risk }) {
   const lines = [
     "## harness 门禁结果",
     "",
@@ -122,10 +125,10 @@ export function sectionBody({ branch, branchCommit, baseCommit, baseRef, resultT
     `- 预期合并结果 tree: \`${resultTree}\``,
     `- 任务分支: \`${branch}\``,
     "",
-    ...describeGates({ evidence, review, approval, revisions, risk }),
+    ...describeGates({ evidence, review, reviewLimit, approval, revisions, risk }),
     "",
-    "以上由本机门禁核对，签名记录在本机。它保证这个任务提交相对目标主分支通过了验证与独立评审，",
-    "不保证平台最终合入的内容，也不保证此后别人推到这个分支的提交。",
+    "以上是本机对这个任务提交相对目标主分支的门禁核对结果，签名记录在本机。",
+    "不覆盖平台最终合入的内容，也不覆盖此后别人推到这个分支的提交。",
   ];
   // 门禁文件按门禁路径列出（与确认摘要同一份清单），评审人能看出这次是否动了门禁本身，不必去翻本机记录。
   if (gateTouched.length > 0) {
@@ -442,8 +445,7 @@ export async function submitTask({ cwd, branch, log = console.error }) {
   };
   const { record, pushed, readyTransition } = finishSubmit({ root, progress, mainRef, gates, checkLocal, log, waitSeconds: lockOptions.waitSeconds });
   if (openedByBranch) log(`[submit] 本分支开启了远程交付（${describeDelivery(settings)}），确认记录已存在`);
-  // 放在日志末尾：Agent 常用 tail 截取输出，开头那行评审者摘要会被截掉。
-  if (gates.review) log(`[submit] 汇报时写一行代码评审的评审者: ${reviewerSummary(gates.review)}`);
+  logDeliveryReview(gates, "submit", log);
 
   return {
     branch,

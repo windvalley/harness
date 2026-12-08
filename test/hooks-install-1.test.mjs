@@ -74,7 +74,8 @@ describe("安装与自检", () => {
     const rules = readFileSync(join(repo.root, ".harness/rules/harness.md"), "utf8");
     assert.match(rules, /## 收尾：清理任务 Worktree/);
     assert.match(rules, /harness worktree clean/);
-    assert.match(rules, /汇报里写一行代码评审的评审者，照抄 `harness status`/, "交付汇报要求写评审者摘要");
+    assert.match(rules, /代码评审跑过的，汇报里写一行评审者，照抄 `harness status`/, "实际运行过评审的交付汇报要求写评审者摘要");
+    assert.match(rules, /达到上限后交付时，汇报引用交付日志中的评审结论、连续拒绝轮次、原因与重点发现/, "达到上限后交付须汇报拒绝情况");
     assert.match(rules, /摘要里的端点域名只写在对用户的汇报里/, "端点域名不进外发内容");
     assert.match(rules, /交出方案时，把命令首行“方案评审完成:”之后的评审者摘要/, "方案评审在交出方案时汇报评审者");
     // 自审放在提交之后、verify 之前：自审改出的新提交会让已有证据与评审作废。
@@ -91,7 +92,8 @@ describe("安装与自检", () => {
     assert.match(core, /提交后、验证前按\[需求与工程双维评审\]\(method-review\.md\)自审/, "core.md 写明自审的时机");
     assert.doesNotMatch(core, /交付前自审，按验收清单/, "自审与交付时给出验收证据分成两条");
     // 评审者汇报要求写进每次任务都读的 core.md：只放在 harness.md 时，升级发生在会话中途或会话没重读 harness.md 就会漏。
-    assert.match(core, /交付汇报必须带一行代码评审的评审者，照抄 `harness merge`、`harness submit` 日志或 `harness status` 里“评审者”之后的摘要/, "core.md 直接写明汇报评审者的要求");
+    assert.match(core, /代码评审跑过的，汇报带一行评审者，照抄 `harness merge`、`harness submit` 日志或 `harness status` 里“评审者”之后的摘要/, "core.md 直接写明汇报实际评审者的要求");
+    assert.match(core, /达到评审轮次上限后交付的，明确说明评审未通过、拒绝轮次、原因与主要发现/, "core.md 要求收尾汇报披露未通过的评审");
     assert.match(core, /格式与端点域名限制见 `harness\.md` 的交付流程/, "core.md 指向 harness.md 的格式细则");
     // 二次执行不覆盖已有配置
     writeFileSync(join(repo.root, ".harness/config.json"), JSON.stringify({ version: 1, mainBranch: "main", marker: "保留" }, null, 2));
@@ -249,6 +251,7 @@ describe("安装与自检", () => {
     assert.match(core, /上下文压缩或续接已有任务时，沿用已确定的分级与授权，不因此重新分级或重新征询授权/);
     const rules = readFileSync(join(PACKAGE_ROOT_TEST, "assets/rules/harness.md"), "utf8");
     assert.match(rules, /不需要用户安排，也不向用户征询是否修复/);
+    assert.match(rules, /此时不因评审继续修复或重评，不上报请用户决定/);
     // 规则对所有编程智能体通用，不写某个客户端的提问工具名。
     for (const text of [block, core, rules]) {
       assert.doesNotMatch(text, /request_user_input|AskUserQuestion/);

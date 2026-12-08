@@ -116,10 +116,13 @@ describe("自动分批评审与完整门禁", () => {
     assert.ok(record.costUsd > 0.2);
   });
 
-  test("跨模块评审发现 high 时，即使每个分批通过仍然 reject", async () => {
-    const repo = setup();
-    repo.branch("task/reject", bigFiles());
-    assert.equal(repo.cli("verify", "--branch", "task/reject").status, 0);
+  test("跨模块阻断仍记为拒绝，完整分批拒绝达到上限后允许交付", async () => {
+    const repo = setup({ project: { ".harness/config.json": {
+      ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 1 },
+    } } });
+    const branch = "task/reject";
+    const oid = repo.branch(branch, bigFiles());
+    assert.equal(repo.cli("verify", "--branch", branch).status, 0);
     const high = { severity: "high", dimension: "engineering", file: "module-0.txt",
       summary: "接口不兼容", scenario: "跨模块返回值与消费方约定不一致" };
     const reviewer = ({ prompt }) => ({
@@ -128,14 +131,32 @@ describe("自动分批评审与完整门禁", () => {
       costUsd: 0, backend: "command", reviewer: { name: "stub", client: "command" },
     });
     const record = await withRepoEnv(repo, () =>
-      reviewBranch({ cwd: repo.root, branch: "task/reject", reviewer, log: () => {} }));
+      reviewBranch({ cwd: repo.root, branch, reviewer, log: () => {} }));
     assert.equal(record.verdict, "reject");
     assert.equal(record.blocking.length, 1);
     assert.match(chunkedRecordProblem(record), /全局集成评审/);
+    assert.equal(chunkedRecordProblem(record, { allowRejected: true }), null);
+    assert.equal(record.consecutiveRejects, 1, "完整分批只算一轮");
+    const ready = repo.cli("status", "--branch", branch, "--json");
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.equal(JSON.parse(ready.stdout).reviewLimit.count, 1);
+    const preview = repo.cli("merge", "--branch", branch, "--dry-run");
+    assert.equal(preview.status, 0, preview.stderr);
+
+    // 保留原评审的签名历史与时间，只替换正式记录为一个有签名但不完整的分批结果。
+    const { signature: _signature, ...incomplete } = record;
+    incomplete.chunked = { ...record.chunked, integration: { status: "failed" } };
+    assert.equal(writeReview(repo, oid, "reject", incomplete).status, 0);
+    const blocked = repo.cli("status", "--branch", branch, "--json");
+    assert.equal(blocked.status, 1);
+    assert.equal(JSON.parse(blocked.stdout).reviewLimit, undefined);
+    assert.match(repo.cli("merge", "--branch", branch, "--dry-run").stderr, /review_blocked/);
   });
 
   test("某一批评审异常时不生成虚假的最终通过记录", async () => {
-    const repo = setup();
+    const repo = setup({ project: { ".harness/config.json": {
+      ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 1 },
+    } } });
     const oid = repo.branch("task/fail", bigFiles());
     assert.equal(repo.cli("verify", "--branch", "task/fail").status, 0);
     let calls = 0;
@@ -156,6 +177,7 @@ describe("自动分批评审与完整门禁", () => {
     assert.ok(calls >= 2 && calls <= DEFAULT_CHUNK_CONCURRENCY, `实际调用 ${calls} 次`);
     assert.ok(peak > 1, "批次应并发启动");
     assert.throws(() => readReviewRecord(repo, oid), /ENOENT/);
+    assert.match(repo.cli("merge", "--branch", "task/fail", "--dry-run").stderr, /review_missing/);
   });
 
 

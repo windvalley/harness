@@ -13,7 +13,7 @@ describe("风险分级", () => {
     const refused = repo.cli("merge", "--branch", branch);
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /risk_unconfirmed/);
-    assert.match(refused.stderr, /验证与评审已通过/);
+    assert.match(refused.stderr, /验证和评审门禁均已满足/);
   });
   test("同时缺授权和确认时一次说全，先授权后确认各自满足才放行", () => {
     const repo = setup();

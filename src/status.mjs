@@ -10,9 +10,8 @@ import { readAttestation } from "./verify/attestation.mjs";
 import { requiredEvidenceProblems } from "./verify/required.mjs";
 import { collectObligations, staleClosedObligations } from "./verify/obligation.mjs";
 import { landedIn } from "./lib/landed.mjs";
-import { REVIEW_KIND, branchReviewHistory, branchReviewStall, describeReviewStall, stalledReviewGuidance, reviewerSummary } from "./review/review.mjs";
-import { reviewWaiverState } from "./review/waiver.mjs";
-import { mergePushTarget, planMergeResult, reuseDecision, reviewStaleFiles } from "./merge/merge.mjs";
+import { checkReviewGate } from "./review/gate.mjs";
+import { mergePushTarget, planMergeResult, reuseDecision } from "./merge/merge.mjs";
 import { mainWorktreeReadiness } from "./merge/main-worktree.mjs";
 import { approvalRecord, approvalState, assessRisk, formatRevisionCount, planEnforced, reapprovalGuidance, revisionSummary } from "./plan/plan.mjs";
 import { formatProgress, stageProgress } from "./plan/stages.mjs";
@@ -44,23 +43,6 @@ function legacyClosedBy({ project, root }) {
 }
 
 const uniqueBy = (items, key) => [...new Map(items.map((item) => [key(item), item])).values()];
-
-/**
- * 最近几轮评审的阻断发现数，按时间顺序用 → 连起来，帮人判断继续修还是豁免。
- * 读不到历史（例如记录签名失效）时返回 null，不在状态里编造趋势。
- */
-function blockingTrend(root, branch, mainCommit) {
-  try {
-    const counts = [];
-    for (const record of branchReviewHistory(root, branch).slice(-5).reverse()) {
-      if (landedIn(root, record.reviewedCommit, mainCommit)) break;
-      counts.unshift((record.findings ?? []).filter((item) => item.status === "open").length);
-    }
-    return counts.length > 0 ? counts.join(" → ") : null;
-  } catch {
-    return null;
-  }
-}
 
 /** 属于多阶段方案的分支多显示一行方案进度；授权失效时提示需要用户重新授权，读取出错时只降级为一行提示。 */
 function stageStep({ root, branch, mainCommit, add }) {
@@ -254,8 +236,10 @@ export function branchStatus({ cwd, branch }) {
     );
   }
 
-  const evidence = readRecord(root, EVIDENCE_KIND, branchCommit);
-  if (!evidence.ok) {
+  const evidence = project.config.merge?.requireEvidence === false ? null : readRecord(root, EVIDENCE_KIND, branchCommit);
+  if (!evidence) {
+    add("evidence", "skip", "验证证据门禁已关闭（merge.requireEvidence: false）");
+  } else if (!evidence.ok) {
     add("evidence", "fail", `缺少验证证据：${evidence.reason}。运行 harness verify --branch ${branch}`);
     block("evidence_missing", "缺验证证据");
   } else if (evidence.record.status !== "passed") {
@@ -307,57 +291,16 @@ export function branchStatus({ cwd, branch }) {
     if (advisory > 0) add("evidence:advisory", "info", `${advisory} 项咨询项，仅提示`);
   }
 
-  const review = readRecord(root, REVIEW_KIND, branchCommit);
-  const blocking = review.ok ? (review.record.blocking ?? []) : [];
-  const stale = review.ok ? reviewStaleFiles({ root, review: review.record, mainCommit, branchCommit }) : [];
-  const stall = branchReviewStall({ root, branch, mainRef, config: project.config.review ?? {}, review });
-  // 豁免可以覆盖“最近评审之后的新提交”，所以缺评审记录时也要查豁免；当前提交评审通过时不需要豁免。
-  const waiver = review.ok && review.record.verdict === "approve"
-    ? { waiver: null, usable: false, reason: null }
-    : reviewWaiverState({ root, branch, branchCommit, mainCommit });
-  const blockStalled = (detail) => {
-    const trend = blockingTrend(root, branch, mainCommit);
-    result.reviewStall = stall;
-    add("review", "fail", `${detail}；${describeReviewStall(stall)}${trend ? `，近几轮阻断数 ${trend}` : ""}；${stalledReviewGuidance({ branch, branchCommit, stall })}`);
-    block("review_stalled", "评审连续拒绝，待用户决定");
-  };
-  const waivedDetail = (detail) =>
-    `${detail}；已由人${waiver.waiver.by ? `（${waiver.waiver.by}）` : ""}豁免评审，连续 ${waiver.waiver.rejectedRounds} 轮未通过，可以交付`;
-  if (!review.ok) {
-    if (waiver.usable) {
-      add("review", "warn", waivedDetail(`缺少当前提交的正式评审：${review.reason}`));
-    } else if (waiver.waiver) {
-      add("review", "fail", `此前的人工豁免已失效：${waiver.reason}`);
-      block("review_waiver_stale", "评审豁免已失效");
-    } else if (stall) {
-      blockStalled(`缺少有效独立评审：${review.reason}`);
-    } else {
-      add("review", "fail", `缺少独立评审：${review.reason}。运行 harness review --branch ${branch}`);
-      block("review_missing", "缺独立评审");
-    }
-  } else if (review.record.verdict !== "approve" || blocking.length > 0) {
-    const detail = `评审结论 ${review.record.verdict}${blocking.length ? `，${blocking.length} 条阻断级发现` : ""}`;
-    if (waiver.usable) {
-      add("review", "warn", waivedDetail(detail));
-    } else if (waiver.waiver) {
-      add("review", "fail", `${detail}；此前的人工豁免已失效：${waiver.reason}`);
-      block("review_waiver_stale", "评审豁免已失效");
-    } else if (stall) {
-      blockStalled(detail);
-    } else {
-      add("review", "fail", detail);
-      block("review_rejected", "评审未通过");
-    }
-  } else if (stale.length > 0) {
-    add("review", "fail", `主分支在评审之后改了本分支也改过的文件（${stale.slice(0, 5).join("、")}${stale.length > 5 ? " 等" : ""}），在任务分支上 git merge ${mainRef} 后重新 verify、review`);
-    block("review_stale", "评审之后主分支改了同一批文件");
-  } else {
-    add("review", "ok", `评审通过（需求符合度 ${review.record.requirementFit?.rating ?? "?"}，工程质量 ${review.record.engineeringQuality?.rating ?? "?"}，清单来源 ${review.record.acceptanceSource ?? "无"}，评审者 ${reviewerSummary(review.record)}）`);
-  }
+  const review = checkReviewGate({ project, root, branch, mainRef, mainCommit, branchCommit });
+  add("review", review.state, review.detail);
+  if (review.code) block(review.code, review.label);
+  const rejects = review.record?.consecutiveRejects;
+  if (review.record?.verdict === "reject" && Number.isSafeInteger(rejects)) result.reviewRejects = rejects;
+  if (review.limit) result.reviewLimit = review.limit;
   const pendingFindings = (review.record?.findingHistory ?? []).filter((item) => item.status === "pending_recheck");
   if (pendingFindings.length > 0) add("review:history", "warn", `${pendingFindings.length} 条历史发现待复核：${pendingFindings.slice(0, 3).map((item) => item.findingKey).join("、")}`);
   const repeated = (review.record?.findingHistory ?? []).filter((item) => item.status === "open" && (item.rounds ?? 1) >= 3);
-  if (repeated.length > 0) add("review:repeated", "warn", `同一阻断发现连续 ${Math.max(...repeated.map((item) => item.rounds))} 轮未解决：${repeated.map((item) => `${item.findingKey}（${item.summary}）`).join("；")}；停止盲目重试，说明已尝试路径并上报阻塞`);
+  if (!review.limit && repeated.length > 0) add("review:repeated", "warn", `同一阻断发现连续 ${Math.max(...repeated.map((item) => item.rounds))} 轮未解决：${repeated.map((item) => `${item.findingKey}（${item.summary}）`).join("；")}；先用实际复现核对修复是否覆盖评审指出的场景`);
 
   const riskBase = gitOk(root, ["merge-base", mainCommit, branchCommit]);
   const risk = assessRisk({ root, project, base: riskBase, head: branchCommit });
@@ -417,7 +360,7 @@ export function branchStatus({ cwd, branch }) {
   }
 
   // 门禁改动：只判断本次分支改到的文件是否落在门禁范围，真正合并时以合并结果为准。
-  const branchPaths = changedPaths(root, evidence.ok ? evidence.record.base : gitOk(root, ["merge-base", mainCommit, branchCommit]), branchCommit);
+  const branchPaths = changedPaths(root, evidence?.ok ? evidence.record.base : gitOk(root, ["merge-base", mainCommit, branchCommit]), branchCommit);
   const gate = gatePaths(project);
   const gateTouched = branchPaths.filter((path) => matchAny(path, gate));
   if (openingRemote) {
