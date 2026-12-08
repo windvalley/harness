@@ -67,5 +67,5 @@
         <tr><td>主 Worktree 本机文件与目标 tree 路径冲突</td><td>核对列出的本机文件和目标路径；需要移动或处置用户文件时先取得授权，无关文件不用清理</td></tr>
       </tbody>
     </table></div>
-    <p><code>review_limit_reached</code> 是评审命令给出的上限提示，不是交付阻塞。达到 <code>review.consecutiveRejects</code> 后不再为评审修复或重评；其余门禁满足后直接按已有授权交付，并在收尾汇报中说明拒绝轮次、原因和主要发现。</p>
+    <p><code>review_limit_reached</code> 是评审命令在配置了正数拒绝上限时给出的提示，不是交付阻塞。达到上限后不再为评审修复或重评；其余门禁满足后直接按已有授权交付，并在收尾汇报中说明拒绝轮次、原因和主要发现。配置 <code>review.consecutiveRejects: 0</code> 时不设上限，评审拒绝仍会阻塞交付，直到评审通过或关闭 <code>merge.requireReview</code>。</p>
     <p>更多见参考手册的<a href="https://github.com/windvalley/harness/blob/main/docs/reference.md#常见问题">常见问题</a>。手工判定一条命令会不会被拦：<code>harness check --kind shell --command "&lt;命令&gt;"</code>；列出所有生效规则：<code>harness rules</code>。</p>

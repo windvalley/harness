@@ -66,7 +66,7 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
   attest   --branch <名称> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]
                                                     登记已成功的外部检查，绑定检查定义与覆盖文件；合并后检查用 --at 指定被测的主分支提交
   review   --branch <名称> [--exploratory] [--fresh] [--json]
-                                                    独立评审；同一提交复用结果，--fresh 可重评；达到连续拒绝上限后停止正式评审，探索性结果与正式证据隔离
+                                                    独立评审；同一提交复用结果，--fresh 可重评；达到连续拒绝上限后停止正式评审，0 表示不设上限，探索性结果与正式证据隔离
   review-plan --branch <名称> [--all]               方案评审：只给建议，默认只展示 high 及以上，--all 展示全部
               [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]
                                                     总时限默认 ${DEFAULT_PLAN_TIMEOUT_SECONDS} 秒，单次默认 ${DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS} 秒，读仓库最多 ${DEFAULT_PLAN_MAX_QUERIES} 次

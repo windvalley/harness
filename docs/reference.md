@@ -1185,12 +1185,13 @@ pnpm e2e --grep login > /tmp/e2e-login.md 2>&1 \
   验证证据由 `merge.requireEvidence` 独立控制；该开关启用时，正式评审前必须有通过的验证及必需证据。
 - 有 `high` 或 `critical` 级别的发现时拒绝，阻断级别可以用 `review.blockSeverities` 调整。
   需求符合度也可能导致拒绝，具体见评审结果的 `rejectionReasons`。
-- 同一提交已有可复用的正式评审记录时直接复用，不重复调用评审者；未达轮次上限时可用 `--fresh` 复核上一次结论。
+- 同一提交已有可复用的正式评审记录时直接复用，不重复调用评审者；未达到正数轮次上限时可用 `--fresh` 复核上一次结论。
 - 证据摘要会写明验证跑在哪个提交上、完成时间与本次评审的提交是否一致，评审据此核对“分支级 verify”这类验收条目。
 - `review.consecutiveRejects` 设置最大连续正式拒绝轮次（默认 `6`）。
   一次完成的正式拒绝计一轮，包括同一提交的 `--fresh` 重评；缓存复用、探索性评审和没有完成的评审不计，正式评审通过后清零。
-  设为非正整数时回退默认值并在 `status` 里注明。
-- 达到上限的正式结果仍为 `reject`，不再为评审继续修复、重评或请用户决定。
+  设为 `0` 表示不设置拒绝上限，评审门禁持续生效，拒绝会继续阻塞交付，直到评审通过或关闭 `merge.requireReview`。
+  设为负数、非整数或其他无效值时回退默认值并在 `status` 里注明。
+- 达到正数上限的正式结果仍为 `reject`，不再为评审继续修复、重评或请用户决定。
   再次执行正式评审会返回 `review_limit_reached`，不启动评审者。
   验证、风险确认、实施授权等其他门禁仍然生效，满足后直接 `merge` 或 `submit`。
   `status --json` 的 `reviewRejects` 显示正式评审连续被拒的轮次。
@@ -1731,7 +1732,7 @@ node "$harness_source/bin/harness.mjs" install --recover --abandon   # 不改项
 | `merge.subjectPrefix` | `"Merge: "` | 三方合并时生成的合并提交的标题前缀 |
 | `merge.postMergeCommand` | `null` | 合并后在主 Worktree 执行的命令数组；失败时 `merge` 退出码为 3 |
 | `merge.lockWaitSeconds` | `120` | `merge`、`submit` 与 `sync` 共用合并锁，拿不到时最多等多少秒再以 `merge_locked` 拒绝；`0` 表示立即拒绝，写错时按默认值并提示 |
-| `review.consecutiveRejects` | `6` | 最大连续正式评审拒绝轮次；达到后不再重评，其余门禁满足即可交付；取正整数 |
+| `review.consecutiveRejects` | `6` | 最大连续正式评审拒绝轮次；达到后不再重评，其余门禁满足即可交付；`0` 表示不设上限并持续阻塞交付；负数、非整数或其他无效值按默认值处理 |
 | 其他 `review.*` | | 评审后端、模型与阻断级别，见“独立评审的后端” |
 | `intent.mode` | `checklist` | 验收清单：`checklist` 有则核对，`required` 没有不能合并，`off` 不提示 |
 | `intent.dir` | `acceptance` | 清单目录，位于 `.harness/` 下 |
@@ -2625,7 +2626,7 @@ harness 防的是 Agent 的误操作，以及被提示注入后常见的绕过�
 | 写代码时被 `plan-before-code` 拦截 | 任务分支里有核心契约但还没有授权记录；用户还没同意就停下等，已经同意就按上一条记录；只是借用了 `docs/changes/` 下的旧方案时，把它移出这次改动 |
 | Claude Code 提示 `Stop hook error occurred` | 收尾检查拦下了结束：Claude Code 把所有拦下结束的 `Stop` 钩子都这样提示，原因在 `Stop hook feedback` 里，Agent 会按它接着做，不是门禁出错 |
 | `review_missing` 或 `review_blocked` | 运行 `harness review`；被拒时按发现修复，提交后重新 verify、review |
-| `review_limit_reached` | 评审达到连续拒绝上限，不再重评；其他门禁满足后直接交付，在收尾汇报中说明拒绝轮次、原因和主要发现 |
+| `review_limit_reached` | 评审达到正数连续拒绝上限，不再重评；其他门禁满足后直接交付，在收尾汇报中说明拒绝轮次、原因和主要发现；配置为 `0` 时不产生此状态，拒绝持续阻塞交付 |
 | `没有评审者给出结论` | 本机评审者都不可用或都失败了，错误里逐条列出原因；`harness reviewer list` 查看，`harness reviewer set` 补全，`harness reviewer test <名称>` 确认能用 |
 | 想换评审用的模型或接第三方网关 | 在本机用 `harness reviewer set`，不需要提交，见“独立评审的后端” |
 | 验证结果是 `incomplete` | 先看各检查的 `reasonCode` 与 `blockedBy`；缺依赖时补齐依赖，必验路径缺覆盖时修正检查映射，再重跑受影响检查 |

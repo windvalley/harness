@@ -715,8 +715,25 @@ describe("评审轮次收敛", () => {
     assert.equal(calls, 2, "--fresh 强制重新评审");
   });
 
-  test("review.consecutiveRejects 写错时 status 与评审都不报错，按默认阈值处理并注明回退", async () => {
-    const { reviewBranch, DEFAULT_CONSECUTIVE_REJECTS } = await import("../src/review/review.mjs");
+  test("review.consecutiveRejects 设为 0 时不设上限，负数和其他错误值按默认阈值处理", async () => {
+    const { reviewBranch, reviewRoundLimit, DEFAULT_CONSECUTIVE_REJECTS } = await import("../src/review/review.mjs");
+    assert.deepEqual(reviewRoundLimit({ consecutiveRejects: 0 }), { threshold: null, fallback: false });
+    assert.deepEqual(reviewRoundLimit({ consecutiveRejects: 5 }), { threshold: 5, fallback: false });
+    assert.deepEqual(reviewRoundLimit({ consecutiveRejects: -1 }), { threshold: DEFAULT_CONSECUTIVE_REJECTS, fallback: true });
+
+    const unlimited = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: 0 } };
+    const unlimitedRepo = setup({ project: { ".harness/config.json": unlimited } });
+    unlimitedRepo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });
+    assert.equal(unlimitedRepo.cli("verify", "--branch", "task/a").status, 0);
+    const unlimitedFinding = { severity: "high", file: "a.txt", summary: "输入会崩溃", scenario: "输入 x 时进程退出" };
+    const unlimitedReviewer = () => ({ structured: { ...APPROVE, findings: [unlimitedFinding] }, backend: "fake", reviewer: { name: "fake" }, costUsd: 0 });
+    const unlimitedRecord = await withRepoEnv(unlimitedRepo, () => reviewBranch({ cwd: unlimitedRepo.root, branch: "task/a", reviewer: unlimitedReviewer, log: () => {} }));
+    assert.equal(unlimitedRecord.verdict, "reject");
+    assert.equal(unlimitedRecord.consecutiveRejects, 1);
+    const unlimitedStatus = JSON.parse(unlimitedRepo.cli("status", "--branch", "task/a", "--json").stdout);
+    assert.deepEqual(unlimitedStatus.codes, ["review_rejected"]);
+    assert.equal(unlimitedStatus.reviewLimit, undefined);
+
     const config = { ...CONFIG, review: { ...CONFIG.review, consecutiveRejects: "5" } };
     const repo = setup({ project: { ".harness/config.json": config } });
     repo.branch("task/a", { "a.txt": "a\n", ".harness/acceptance/task-a.md": "- 验收\n" });

@@ -109,6 +109,30 @@ test("达到评审轮次上限前拒绝交付，达到后不打断会话，合�
   assert.equal(stop(repo)?.decision, undefined);
 });
 
+test("review.consecutiveRejects 设为 0 时不设置拒绝上限，评审拒绝持续阻塞交付", () => {
+  const repo = setupLimit(0);
+  const dir = linkedTask(repo);
+  fakeReviewer(repo, REJECT);
+
+  agentCommit(repo, dir, { "src/a.js": "export const a = 1;\n" });
+  verify(repo);
+  assert.equal(review(repo).record.consecutiveRejects, 1);
+  for (let round = 2; round <= 7; round += 1) {
+    const result = review(repo, "--fresh");
+    assert.equal(result.status, 1);
+    assert.equal(result.record.verdict, "reject");
+    assert.equal(result.record.consecutiveRejects, round);
+  }
+
+  const current = status(repo);
+  assert.deepEqual(current.codes, ["review_rejected"]);
+  assert.equal(current.reviewLimit, undefined);
+  assert.equal(current.reviewRejects, 7);
+  const refused = repo.cli("merge", "--branch", BRANCH);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /review_blocked/);
+});
+
 test("关闭验证证据门禁不会关闭评审门禁，也不会卡住正式评审预检", () => {
   const merge = { ...CONFIG.merge, requireEvidence: false };
   const repo = setup({ project: { ".harness/config.json": { ...CONFIG, merge } } });

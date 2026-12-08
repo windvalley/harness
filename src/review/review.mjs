@@ -708,7 +708,8 @@ export function maxDiffChars(config = {}) {
 
 export function reviewRoundLimit(config = {}) {
   const value = config.consecutiveRejects;
-  const fallback = value !== undefined && (!Number.isSafeInteger(value) || value < 1);
+  if (value === 0) return { threshold: null, fallback: false };
+  const fallback = value !== undefined && (!Number.isSafeInteger(value) || value < 0);
   return { threshold: fallback ? DEFAULT_CONSECUTIVE_REJECTS : value ?? DEFAULT_CONSECUTIVE_REJECTS, fallback };
 }
 
@@ -956,7 +957,7 @@ export function lastBranchReview({ root, branchRef, mainCommit, branchCommit }) 
 
 function reachedReviewLimit(record, settings, branchCommit) {
   const count = record?.consecutiveRejects;
-  if (record?.verdict !== "reject" || !Number.isSafeInteger(count) || count < settings.threshold ||
+  if (settings.threshold === null || record?.verdict !== "reject" || !Number.isSafeInteger(count) || count < settings.threshold ||
     chunkedRecordProblem(record, { allowRejected: true })) return null;
   return { ...settings, count, reviewedCommit: record.reviewedCommit, branchCommit };
 }
