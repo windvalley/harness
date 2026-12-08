@@ -161,7 +161,7 @@ describe("方案评审", () => {
     const repo = setup();
     const marker = join(repo.root, "..", "reviewer.pid");
     writeReviewers(repo, { reviewers: [
-      { name: "slow", client: "command", command: ["sh", "-c", 'echo "$$" > "$1"; exec sleep 60', "sh", marker] },
+      { name: "slow", client: "command", command: ["sh", "-c", 'printf "%s\\n" "$$" > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60', "sh", marker] },
       { name: "backup", client: "command", command: [process.execPath, "-e", 'console.log(JSON.stringify({findings: []}))'] },
     ] });
     const child = spawn(join(repo.root, ".harness/bin/harness"), ["review-plan", "--branch", "task/a"], {
