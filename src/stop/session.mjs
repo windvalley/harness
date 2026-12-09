@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { locatePath } from "../lib/git.mjs";
-import { dataDir, readLedger } from "../lib/store.mjs";
+import { dataDir, existingDataDir, readLedger } from "../lib/store.mjs";
 import { locateSegments } from "../policy/engine.mjs";
 
 // 会话与任务分支的关联：实时拦截看到 Agent 在哪些任务分支上动过手，收尾检查就核对哪些分支。
@@ -14,6 +14,10 @@ const PREVIEW_FLAG = /\s--(?:plan|dry-run)\b/;
 const BRANCH_FLAG = /\s--branch(?:=|\s+)("[^"]+"|'[^']+'|[^\s;&|]+)/;
 // 会话记录保留的天数，过期的在新会话写入时顺带清掉。
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// 分支活动时间的最短刷新间隔；每次工具调用都写文件不划算，十分钟对交付归因已经足够。
+const LAST_REFRESH_MS = 10 * 60 * 1000;
+// 允许的时钟偏差；比当前时间还晚这么多的记录视为不可信，不参与推断。
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 function taskBranch(branch) {
   return branch && !["main", "master"].includes(branch) ? branch : null;
@@ -93,16 +97,35 @@ function pruneSessions(root) {
   }
 }
 
-/** 记下会话涉及的任务分支；已经记过的不再写文件。 */
+/**
+ * 记下会话涉及的任务分支。
+ * since 只在该分支首次出现时写入；last 随活动刷新，交付通知按它判断哪个会话最近还在推进该分支。
+ * 刷新按分支节流，十分钟内的重复调用不再写文件，避免每次工具调用都落盘。
+ */
 export function noteSession(root, { client, session, branches }) {
   if (!session || branches.length === 0) return;
   const existing = readSession(root, { client, session });
   const state = existing ?? { client, session, branches: {} };
-  const fresh = branches.filter((branch) => !state.branches[branch]);
-  if (fresh.length === 0) return;
-  if (!existing) pruneSessions(root);
+  // 记录同时服务收尾检查，缺失的字段按空补齐，避免旧记录让写入出错。
+  if (!state.branches || typeof state.branches !== "object") state.branches = {};
   const at = new Date().toISOString();
-  for (const branch of fresh) state.branches[branch] = { since: at };
+  const now = Date.now();
+  let changed = false;
+  for (const branch of branches) {
+    const touched = state.branches[branch];
+    if (!touched) {
+      state.branches[branch] = { since: at, last: at };
+      changed = true;
+      continue;
+    }
+    const last = Date.parse(touched.last ?? "");
+    if (!Number.isFinite(last) || now - last >= LAST_REFRESH_MS) {
+      touched.last = at;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  if (!existing) pruneSessions(root);
   saveSession(root, state);
 }
 
@@ -133,4 +156,48 @@ export function unresolvedStop(root, branch, head) {
     .filter((event) => event.event === "stop.unresolved" && event.branch === branch)
     .at(-1);
   return last && last.head === head ? last : null;
+}
+
+// 交付命令由 Agent 执行，进程里没有客户端上下文；会话记录已按分支记下客户端，可据此反查。
+// 适配器标识都是小写字母开头的小写标识，形状不符的记录不参与推断。
+const CLIENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * 最近还在该任务分支上活动的会话所用的客户端标识。
+ * 按 last（旧记录没有时退回 since）取最近的一条；超过保留期或时间戳来自未来的记录不参与推断。
+ * 查询只读：数据目录或会话目录不存在、不可读时直接返回 null，不创建它们，通知省略该字段。
+ */
+export function sessionForBranch(root, branch) {
+  const name = taskBranch(String(branch ?? "").trim());
+  if (!name) return null;
+  let dir;
+  let entries;
+  try {
+    dir = join(existingDataDir(root), "sessions");
+    entries = readdirSync(dir);
+  } catch {
+    // 数据目录或会话目录还不存在，或者被同名文件占住；推断只是可选的补充信息，直接放弃。
+    return null;
+  }
+  const now = Date.now();
+  let best = null;
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const state = JSON.parse(readFileSync(join(dir, entry), "utf8"));
+      const touched = state?.branches?.[name];
+      if (!touched) continue;
+      // 旧记录只有 since，只能退回首次触达时间；新记录带 last，按最近活动排序。
+      const at = Date.parse(touched.last ?? touched.since ?? "");
+      // 时间戳缺失、非法或明显来自未来的记录不参与推断。
+      if (!Number.isFinite(at) || at > now + CLOCK_SKEW_MS) continue;
+      if (now - at > SESSION_TTL_MS) continue;
+      if (best && at <= best.at) continue;
+      if (typeof state.client !== "string" || !CLIENT_NAME.test(state.client)) continue;
+      best = { at, client: state.client };
+    } catch {
+      // 损坏或并发清理中的记录不参与推断。
+    }
+  }
+  return best?.client ?? null;
 }

@@ -40,6 +40,7 @@ import { uninstall } from "./install/uninstall.mjs";
 import { branchStatus, formatObligations, formatStaleObligations, formatStatus, openPostMergeObligations } from "./status.mjs";
 import { branchHandoff, formatHandoff, redactHandoff } from "./handoff.mjs";
 import { afterStop, stopCheck } from "./stop/stop.mjs";
+import { sessionForBranch } from "./stop/session.mjs";
 import { notifyBestEffort } from "./notify/notify.mjs";
 import { notifyQuestion } from "./notify/question.mjs";
 import { installAll, installLocal, installVersion, listVersions, pruneVersions, publishVersion, versionDir } from "./install/install.mjs";
@@ -495,6 +496,18 @@ const MERGED_THEN_FAILED = new Map([
   ["push_skipped", "已跳过推送，请核对本地与远端主分支"],
 ]);
 
+/**
+ * 交付通知的客户端标识：交付命令没有客户端上下文，按会话记录反查最近在这一分支上推进过交付的客户端。
+ * 读不到或没有记录时返回 undefined，通知省略该字段；任何异常都不能影响交付结果。
+ */
+function deliveryClient(root, branch) {
+  try {
+    return sessionForBranch(root, branch) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function cmdMerge(argv) {
   const { values } = parseArgs({
     args: argv,
@@ -521,6 +534,7 @@ async function cmdMerge(argv) {
         cwd: mainRoot,
         kind: "delivered",
         branch: values.branch,
+        client: deliveryClient(mainRoot, values.branch),
         items: [`已合入本地 ${result.mainRef}（${result.newHead.slice(0, 10)}）${pushed}`],
       });
     }
@@ -533,6 +547,7 @@ async function cmdMerge(argv) {
           cwd: mainRoot,
           kind: "failed",
           branch: values.branch,
+          client: deliveryClient(mainRoot, values.branch),
           items: [`本地已合并，${MERGED_THEN_FAILED.get(error.code)}（${error.code}）`],
         });
       }
@@ -562,6 +577,7 @@ async function cmdSubmit(argv) {
         cwd: process.cwd(),
         kind: "delivered",
         branch: result.branch,
+        client: deliveryClient(process.cwd(), result.branch),
         items: [`PR/MR 已就绪${result.url ? `：${result.url}` : ""}，等待平台合并`],
       });
     }
