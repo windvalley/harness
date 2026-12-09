@@ -13,6 +13,7 @@ import {
   maxDiffChars,
   parseVerdict,
   resolveBackend,
+  REVIEW_PROFILES,
   REVIEW_SCHEMA,
   strictSchema,
 } from "../src/review/review.mjs";
@@ -87,6 +88,16 @@ describe("评审", () => {
     assert.doesNotMatch(plain, /核心授权契约|授权后修订/, "没有修订材料时不加这两节");
     const args = reviewerArgs({ model: "m" }).join("\n");
     assert.match(args, /修订与契约冲突，或删除、放宽了授权版条目却没有写明理由时，需求符合度评为 partial/, "评审说明要写清判定要求");
+  });
+
+  test("提示要求高危发现给出可达依据，只能靠假设成立的最多标 medium", () => {
+    for (const [name, profile] of Object.entries(REVIEW_PROFILES)) {
+      const system = profile.system;
+      assert.match(system, /当前代码与数据约束下(确实)?可达/, `${name} 要求场景在当前约束下可达`);
+      assert.match(system, /最多(为)?标为 medium/, `${name} 要求假设场景降级为 medium`);
+      assert.match(system, /“若存在”/, `${name} 要求“若存在”不算具体场景`);
+    }
+    assert.match(REVIEW_PROFILES.code.system, /high 与 critical 只用于当前代码、数据或验证证据能直接支持的问题/, "high/critical 要有直接依据");
   });
 
   test("提示按清单、证据、提交说明、文件统计、diff 的顺序排列，提交说明标明是实现方自述", () => {

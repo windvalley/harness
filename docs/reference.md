@@ -1239,6 +1239,15 @@ pnpm e2e --grep login > /tmp/e2e-login.md 2>&1 \
   验证证据由 `merge.requireEvidence` 独立控制；该开关启用时，正式评审前必须有通过的验证及必需证据。
 - 有 `high` 或 `critical` 级别的发现时拒绝，阻断级别可以用 `review.blockSeverities` 调整。
   需求符合度也可能导致拒绝，具体见评审结果的 `rejectionReasons`。
+- 发现按可达性定级：场景要说明触发路径，并在当前代码与数据约束下确实可达；只能靠假设数据状态、调用顺序或外部配置才成立的最多标 `medium` 并写明缺失的证据，“若存在”这类推测不算具体场景。
+  单次评审、分批局部评审与全局集成评审使用同一要求。
+- `high` 或 `critical` 被拒绝后，实现方核对代码与数据约束、确认评审描述的场景不可达时，可以写一份申辩交下一轮评审复核，而不是由评审者在只读材料里自行推断。
+  申辩是 JSON 文件：`{"rebuttals":[{"findingKey":"f-…","reason":"…","evidence":"…","references":["src/a.js"]}]}`，按 `harness review` 输出里阻断发现的“编号”（findingKey）逐条对应上一轮仍开放的发现；`references` 可选，只能引用任务分支内已提交的相对路径，harness 会从任务分支原样读取，绝对路径、`..` 与密钥类文件会被拒绝。
+  用 `harness review --branch <分支> --fresh --rebuttal <申辩文件>` 提交；申辩以“实现方撰写、未经验证”的标注与上一轮原发现并排进入提示词，评审者据此决定维持还是剔除。
+  复核后不再报告的发现标为 `rebuttal_accepted`，不进入待复核清单；维持的发现保留原编号与轮次，可在 `rebuttalNote` 里写明申辩为什么不成立；重评里新冒出的同级问题仍会让评审拒绝，并标 `rebuttal_scope_mismatch`。
+  申辩只针对上一轮阻断发现，没有上一轮拒绝、编号对不上、引用文件不存在或结构不合法时，在不调用评审者的情况下以 `rebuttal_*` 预检错误拒绝。
+  同一提交已有记录且已复核同一份申辩时直接复用；附了不同申辩却不加 `--fresh` 时以 `rebuttal_not_reviewed` 拒绝；探索性评审不能附申辩。
+  带申辩的复核与其他正式评审一样计为连续拒绝轮次。
 - 同一提交已有可复用的正式评审记录时直接复用，不重复调用评审者；未达到正数轮次上限时可用 `--fresh` 复核上一次结论。
 - 证据摘要会写明验证跑在哪个提交上、完成时间与本次评审的提交是否一致，评审据此核对“分支级 verify”这类验收条目。
 - `review.consecutiveRejects` 设置最大连续正式拒绝轮次（默认 `6`）。
@@ -2576,7 +2585,7 @@ Agent 应以实际门禁与交付输出为准，不能因通知失败重复执�
 | `verify [--branch <分支>] [--head <ref>] [--base <ref>] [--plan] [--no-reuse] [--json]` | 验证并写签名证据；`--plan` 只列计划，`--no-reuse` 不复用已有结果，`--json` 输出 JSON |
 | `verify --check <检查ID> [--branch <分支>] [--committed] [--json]` | 定向调试验证，默认读取当前工作区；只写独立调试记录，不作为正式证据 |
 | `attest --branch <分支> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]` | 登记已成功的外部 `extended` 检查，绑定检查定义与覆盖文件；合并后检查用 `--at` 指定被测的主分支提交，并关闭对应义务 |
-| `review --branch <分支> [--fresh] [--exploratory] [--json]` | 独立评审；上限前可用 `--fresh` 重评，探索性结果与正式证据隔离，`--json` 输出结构化结论与拒绝原因 |
+| `review --branch <分支> [--fresh] [--exploratory] [--rebuttal <申辩文件>] [--json]` | 独立评审；上限前可用 `--fresh` 重评，附带申辩时由评审者复核上一轮阻断发现，探索性结果与正式证据隔离，`--json` 输出结构化结论与拒绝原因 |
 | `review-plan --branch <分支> [--all] [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]` | 方案评审，实时报告进度与回退，默认只展示 high 及以上的发现，见“方案评审” |
 | `reviewer list`、`set`、`remove`、`prefer`、`test` | 管理本机评审者：客户端、模型、推理强度、端点与 key，见“独立评审的后端” |
 | `status [--branch <分支>] [--json]` | 只读汇总还差哪几步才能交付，默认看当前分支；已合入但合并后验收待完成时退出码为 1 |

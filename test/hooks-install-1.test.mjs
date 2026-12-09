@@ -78,6 +78,12 @@ describe("安装与自检", () => {
     assert.match(rules, /达到上限后交付时，汇报引用交付日志中的评审结论、连续拒绝轮次、原因与重点发现/, "达到上限后交付须汇报拒绝情况");
     assert.match(rules, /摘要里的端点域名只写在对用户的汇报里/, "端点域名不进外发内容");
     assert.match(rules, /交出方案时，把命令首行“方案评审完成:”之后的评审者摘要/, "方案评审在交出方案时汇报评审者");
+    // 高危发现的证伪由编码 Agent 完成：写申辩交下一轮评审复核，而不是让评审者在只读材料里自行揣测。
+    assert.match(rules, /只能靠假设数据状态、调用顺序或外部配置才成立的最多标 medium/, "规则写明高危发现的可达性要求");
+    assert.match(rules, /由你而不是评审者完成证伪/, "证伪职责在编码 Agent");
+    assert.match(rules, /harness review --branch <任务分支> --fresh --rebuttal <申辩文件>/, "规则给出申辩命令");
+    assert.match(rules, /按 `harness review` 输出里的“编号”（findingKey）逐条对应/, "申辩按 findingKey 绑定上一轮发现");
+    assert.match(rules, /申辩是待核对的材料，不是证据/, "申辩不能被当成放行证据");
     // 自审放在提交之后、verify 之前：自审改出的新提交会让已有证据与评审作废。
     assert.match(rules, /提交后、`harness verify` 之前按 `method-review\.md` 自审/, "一次任务写明自审的时机");
     const review = readFileSync(join(repo.root, ".harness/rules/method-review.md"), "utf8");

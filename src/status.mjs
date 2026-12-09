@@ -299,6 +299,10 @@ export function branchStatus({ cwd, branch }) {
   if (review.limit) result.reviewLimit = review.limit;
   const pendingFindings = (review.record?.findingHistory ?? []).filter((item) => item.status === "pending_recheck");
   if (pendingFindings.length > 0) add("review:history", "warn", `${pendingFindings.length} 条历史发现待复核：${pendingFindings.slice(0, 3).map((item) => item.findingKey).join("、")}`);
+  const acceptedByRebuttal = (review.record?.findingHistory ?? []).filter((item) => item.status === "rebuttal_accepted");
+  if (acceptedByRebuttal.length > 0) {
+    add("review:rebuttal", "info", `${acceptedByRebuttal.length} 条发现经申辩复核后不再报告：${acceptedByRebuttal.slice(0, 3).map((item) => item.findingKey).join("、")}`);
+  }
   const repeated = (review.record?.findingHistory ?? []).filter((item) => item.status === "open" && (item.rounds ?? 1) >= 3);
   if (!review.limit && repeated.length > 0) add("review:repeated", "warn", `同一阻断发现连续 ${Math.max(...repeated.map((item) => item.rounds))} 轮未解决：${repeated.map((item) => `${item.findingKey}（${item.summary}）`).join("；")}；先用实际复现核对修复是否覆盖评审指出的场景`);
 

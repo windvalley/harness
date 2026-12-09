@@ -66,8 +66,8 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
                                                     定向调试验证，默认读当前工作区；结果不作为正式证据
   attest   --branch <名称> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]
                                                     登记已成功的外部检查，绑定检查定义与覆盖文件；合并后检查用 --at 指定被测的主分支提交
-  review   --branch <名称> [--exploratory] [--fresh] [--json]
-                                                    独立评审；同一提交复用结果，--fresh 可重评；达到连续拒绝上限后停止正式评审，0 表示不设上限，探索性结果与正式证据隔离
+  review   --branch <名称> [--exploratory] [--fresh] [--rebuttal <申辩文件>] [--json]
+                                                    独立评审；同一提交复用结果，--fresh 可重评；--rebuttal 附实现方对上一轮阻断发现的申辩，由评审者复核；达到连续拒绝上限后停止正式评审，0 表示不设上限，探索性结果与正式证据隔离
   review-plan --branch <名称> [--all]               方案评审：只给建议，默认只展示 high 及以上，--all 展示全部
               [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]
                                                     总时限默认 ${DEFAULT_PLAN_TIMEOUT_SECONDS} 秒，单次默认 ${DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS} 秒，读仓库最多 ${DEFAULT_PLAN_MAX_QUERIES} 次
@@ -366,16 +366,16 @@ function printReviewerHint() {
 }
 
 async function cmdReview(argv) {
-  const { values } = parseArgs({ args: argv, options: { branch: { type: "string" }, json: { type: "boolean", default: false }, exploratory: { type: "boolean", default: false }, fresh: { type: "boolean", default: false } } });
+  const { values } = parseArgs({ args: argv, options: { branch: { type: "string" }, json: { type: "boolean", default: false }, exploratory: { type: "boolean", default: false }, fresh: { type: "boolean", default: false }, rebuttal: { type: "string" } } });
   if (!values.branch) {
-    process.stderr.write("用法: harness review --branch <名称> [--fresh]\n");
+    process.stderr.write("用法: harness review --branch <名称> [--fresh] [--rebuttal <申辩文件>]\n");
     return 2;
   }
   // 评审花钱也花时间，提交信息不合规时先拒绝，改写提交后重来。
   const blocked = messageGate({ cwd: process.cwd(), branch: values.branch, label: "评审" });
   if (blocked) return blocked;
   try {
-    const record = await reviewBranch({ cwd: process.cwd(), branch: values.branch, exploratory: values.exploratory, fresh: values.fresh });
+    const record = await reviewBranch({ cwd: process.cwd(), branch: values.branch, exploratory: values.exploratory, fresh: values.fresh, rebuttalPath: values.rebuttal ?? null });
     if (values.json) {
       print(JSON.stringify(record, null, 2));
       return record.verdict === "approve" ? 0 : 1;
@@ -393,6 +393,9 @@ async function cmdReview(argv) {
     for (const item of record.findings) {
       lines.push(`  [${item.severity}] ${item.file}${item.line ? `:${item.line}` : ""} ${item.summary}`);
       lines.push(`      场景: ${item.scenario}`);
+      // 阻断发现要给出编号，实现方核对后可据此写申辩文件；非阻断发现不参与申辩。
+      if (item.status === "open" && item.findingKey) lines.push(`      编号: ${item.findingKey}`);
+      if (item.rebuttalNote) lines.push(`      申辩复核: ${item.rebuttalNote}`);
     }
     process.stderr.write(`${lines.join("\n")}\n`);
     return record.verdict === "approve" ? 0 : 1;
