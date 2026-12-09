@@ -20,7 +20,7 @@
 
 <script src="assets/docs.js?v=acdbbf2b96" defer></script>
 </head>
-<body data-page="cheatsheet" data-index="bf39619197">
+<body data-page="cheatsheet" data-index="d6ece3477b">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -46,7 +46,7 @@
         <tr><td><code><span class="arg">init</span> <span class="arg">[--dry-run]</span> <span class="arg">[--take-over]</span> <span class="arg">[--force]</span></code></td><td>接入当前项目，<code>--dry-run</code> 只预览</td></tr>
         <tr><td><code><span class="arg">verify</span> <span class="arg">--branch</span> <span class="arg">&lt;分支&gt;</span> <span class="arg">[--plan]</span> <span class="arg">[--no-reuse]</span></code></td><td>验证并写签名证据；<code>--plan</code> 只列计划，<code>--no-reuse</code> 不复用已有结果</td></tr>
         <tr><td><code><span class="arg">attest</span> <span class="arg">--branch</span> <span class="arg">&lt;分支&gt;</span> <span class="arg">--check</span> <span class="arg">&lt;检查ID&gt;</span> <span class="arg">--command</span> <span class="arg">&lt;实际命令&gt;</span> <span class="arg">--report</span> <span class="arg">&lt;报告&gt;</span></code></td><td>登记已经成功的外部检查，供验证状态与独立评审使用</td></tr>
-        <tr><td><code><span class="arg">review</span> <span class="arg">--branch</span> <span class="arg">&lt;分支&gt;</span> <span class="arg">[--fresh]</span> <span class="arg">[--exploratory]</span></code></td><td>独立评审；复用同一提交的结果，上一轮通过且已合入时只评新增的 delta，<code>--fresh</code> 可全量重评。配置为正数且达到 <code>review.consecutiveRejects</code> 后停止正式评审，按其他门禁结果继续交付；配置为 0 时不设上限，评审拒绝持续阻塞交付。探索性评审不计轮次</td></tr>
+        <tr><td><code><span class="arg">review</span> <span class="arg">--branch</span> <span class="arg">&lt;分支&gt;</span> <span class="arg">[--fresh]</span> <span class="arg">[--exploratory]</span> <span class="arg">[--rebuttal</span> <span class="arg">&lt;申辩文件&gt;]</span></code></td><td>独立评审；复用同一提交的结果，上一轮通过且已合入时只评新增的 delta，<code>--fresh</code> 可全量重评；<code>--rebuttal</code> 附实现方对上一轮阻断发现的申辩，由评审者复核。配置为正数且达到 <code>review.consecutiveRejects</code> 后停止正式评审，按其他门禁结果继续交付；配置为 0 时不设上限，评审拒绝持续阻塞交付。探索性评审不计轮次</td></tr>
         <tr><td><code><span class="arg">review-plan</span> <span class="arg">--branch</span> <span class="arg">&lt;分支&gt;</span> <span class="arg">[--all]</span></code></td><td>方案评审，只给建议；默认只展示 high 及以上的发现，<code>--all</code> 展示全部</td></tr>
         <tr><td><code><span class="arg">status</span> <span class="arg">[--branch</span> <span class="arg">&lt;分支&gt;]</span></code></td><td>只读汇总还差哪几步才能交付</td></tr>
         <tr><td><code><span class="arg">status</span> <span class="arg">--handoff</span> <span class="arg">[--branch</span> <span class="arg">&lt;分支&gt;]</span></code></td><td>从现有 Git、Worktree 与签名记录生成 Markdown 交接视图，不另写状态</td></tr>

@@ -68,4 +68,5 @@
       </tbody>
     </table></div>
     <p><code>review_limit_reached</code> 是评审命令在配置了正数拒绝上限时给出的提示，不是交付阻塞。达到上限后不再为评审修复或重评；其余门禁满足后直接按已有授权交付，并在收尾汇报中说明拒绝轮次、原因和主要发现。配置 <code>review.consecutiveRejects: 0</code> 时不设上限，评审拒绝仍会阻塞交付，直到评审通过或关闭 <code>merge.requireReview</code>。</p>
+    <p>被 <code>high</code> 或 <code>critical</code> 发现拒绝、且核对代码与数据约束后确认评审描述的场景不可达时，可以写申辩交下一轮评审复核：按评审输出里阻断发现的编号写 <code>{"rebuttals":[{"findingKey":"f-…","reason":"…","evidence":"…"}]}</code>，再用 <code>harness review --branch &lt;分支&gt; --fresh --rebuttal &lt;申辩文件&gt;</code> 提交。申辩没有依据、只是不同意结论时会被维持，仍按发现修复。编号对不上、引用文件不存在时命令直接拒绝，不会调用评审者。</p>
     <p>更多见参考手册的<a href="https://github.com/windvalley/harness/blob/main/docs/reference.md#常见问题">常见问题</a>。手工判定一条命令会不会被拦：<code>harness check --kind shell --command "&lt;命令&gt;"</code>；列出所有生效规则：<code>harness rules</code>。</p>
