@@ -353,6 +353,7 @@ Agent 应结合诊断和当前客户端的实际调用给出证据，不能把�
 | git 钩子与合并门禁 | 与 Agent 无关，本来就生效，不需要适配 |
 | 独立评审 | 用 `command` 评审者接入：提示从 stdin 读入，输出符合结构的 JSON，约定见“独立评审的后端” |
 | 实时拦截 | 该 Agent 支持“工具调用前钩子”时，用 `harness hook --client generic` 接入；不支持时只有 git 层生效 |
+| 收尾检查 | 该 Agent 支持“回合结束钩子”且载荷带 `session_id` 时，用 `harness hook --client generic --event stop` 接入；不支持时只有前两层 |
 
 通用入口从 stdin 读一个统一载荷，钩子脚本负责把 Agent 自己的工具调用转成它：
 
@@ -368,10 +369,12 @@ Agent 应结合诊断和当前客户端的实际调用给出证据，不能把�
 - 可选 `cwd`（工具调用所在目录，默认是钩子进程的目录）与 `session_id`。
 - 放行时退出码 0 且没有输出；拒绝时退出码 2，原因写在 stderr，应交给模型作为反馈。
 - 载荷不是 JSON、`kind` 不认识、缺必填字段时同样退出码 2，不会当作放行。
-- 只支持 `pre-tool-use`，不支持收尾检查（`--event stop` 报错）。
+- 收尾检查用 `--event stop`，载荷只需要 `session_id` 与 `cwd`：阻止结束时退出码 2、原因在 stderr，放行时退出码 0，第一次放行还会在 stdout 给一行提示。
+  收尾检查是流程提醒，输入无效或自身出错时同样放行并提示，不把会话困住。
 - 钩子脚本应在本仓库的 `.harness/bin/harness` 上调用，这样跟随项目锁定的版本。
 
 限制：通用入口只负责判定，Agent 自己必须在工具执行前调用钩子，并且真的因拒绝而不执行；harness 无法验证这一点，`harness doctor` 也不检查通用客户端是否接上。
+收尾检查还要求客户端在两处都传同一个 `session_id`：实时拦截据此记下会话经手的任务分支，回合结束时用它取回。
 harness 没有内置这类 Agent 的钩子协议，下面的 Kimi Code 示例做过实测，其他 Agent 接入后需要自己用一条应被拒绝的调用（例如写 `config/server.pem`）确认拦截生效。
 
 #### 示例：Kimi Code
@@ -454,7 +457,58 @@ timeout = 10
 - `Edit` 与 `Grep` 的工具名和字段是按推测映射的，Kimi Code 的文档只列出了 `Bash`。
   接入后用一次真实的编辑和搜索确认，映射不对时在脚本里改。
 - 没有映射的工具（网页搜索、子任务等）一律放行，不经过 harness 判定。
-- 收尾检查没有接，通用入口不支持。
+- 收尾检查没有实测。Kimi Code 的 `Stop` 事件与上面的退出码约定一致，接入时另写下面这段桥接脚本。
+
+Kimi Code 支持 `Stop` 事件，载荷带 `session_id` 与 `cwd`，退出码 0 放行、2 阻止并开启延续回合，延续回合里的阻止会被忽略，不会无限循环。
+把下面这段存成 `~/.kimi-code/hooks/harness-stop-bridge.mjs`：
+
+```js
+// kimi 的 Stop 载荷 -> harness 通用收尾检查载荷。
+// 项目没有接入 harness 时放行；其余失败也放行，因为收尾检查是流程提醒，不该把会话卡住。
+import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+
+function release(text) {
+  if (text) process.stdout.write(`${text}\n`);
+  process.exit(0);
+}
+
+let event;
+try {
+  event = JSON.parse(readFileSync(0, "utf8"));
+} catch {
+  release();
+}
+if (!event.session_id) release();
+
+const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: event.cwd, encoding: "utf8" });
+if (top.status !== 0) release();
+const entry = join(top.stdout.trim(), ".harness/bin/harness");
+if (!existsSync(entry)) release();
+
+const result = spawnSync(entry, ["hook", "--client", "generic", "--event", "stop"], {
+  input: JSON.stringify({ session_id: event.session_id, cwd: event.cwd }),
+  encoding: "utf8",
+  cwd: event.cwd,
+});
+if (result.stdout) process.stdout.write(result.stdout);
+if (result.stderr) process.stderr.write(result.stderr);
+// 只有退出码 2 表示阻止结束，其余都放行。
+process.exit(result.status === 2 ? 2 : 0);
+```
+
+再在 `~/.kimi-code/config.toml` 里追加一段：
+
+```toml
+[[hooks]]
+event = "Stop"
+command = "/绝对路径/node /绝对路径/harness-stop-bridge.mjs"
+timeout = 10
+```
+
+kimi 在 `Stop` 里用 `stderr` 作为阻止原因交给模型，通常写成 `console.error`；上面的脚本直接透传 harness 的输出，符合这一约定。
+触发一次需要结束的回合即可核对：会话在任务分支上有未交付的改动时，kimi 会接着做，而不是结束。
 
 自己验证时不要动日常配置：给 Kimi Code 设环境变量 `KIMI_CODE_HOME` 指向一个临时目录，在里面放一份只含登录凭据和上面 `[[hooks]]` 的 `config.toml`，用 `kimi -p "<提示>"` 非交互地跑一次。
 `-p` 不能和 `--yolo`、`--auto` 同时使用。
@@ -1543,7 +1597,7 @@ harness pitfall list --flagged  # 只列命中满 3 次、建议固化的
 ### 收尾检查
 
 Agent 做到一半、门禁没有拒绝也没有遇到阻塞，自己结束了回复，前面三层都拦不住：它们只管不合格的改动进不了主分支。
-收尾检查补上这一环：Claude Code 与 Codex 的 `Stop` 钩子、DeepSeek Harness 插件的 `agent/turn-stopping`、Antigravity 的 `Stop` 钩子，在 Agent 每次结束回复前运行一次。
+收尾检查补上这一环：Claude Code 与 Codex 的 `Stop` 钩子、DeepSeek Harness 插件的 `agent/turn-stopping`、Antigravity 的 `Stop` 钩子、通用客户端经桥接脚本接入的回合结束事件，在 Agent 每次结束回复前运行一次。
 
 核对哪些分支：
 
@@ -2466,7 +2520,7 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 - `version` 固定为 `1`，`channels` 至少包含一项，`name` 用于区分通道。
 - `wecom` 向企业微信群机器人发送 Markdown 消息，`feishu` 向飞书自定义机器人发送纯文本消息，二者使用 `webhook` 字段。
 - 通用 `webhook` 使用 `url` 字段，将 `title`、`text`、`kind`、`project`、`branch`、`session`、`at` 以及能确定来源时的 `client` 作为 JSON 对象 POST 给接收端。
-- `client` 是客户端的稳定标识，例如 `claude`、`codex`、`dsh` 或 `antigravity`。
+- `client` 是客户端的稳定标识，例如 `claude`、`codex`、`dsh`、`antigravity` 或 `generic`。
   Stop Hook 与提问通知会填充该字段；合并和提交命令没有可靠的客户端上下文时省略该字段。
 - `at` 使用发送进程所在机器的本地时区，以带时区偏移的 ISO 8601 格式记录，例如 `2026-12-06T19:36:50.740+08:00`。
 - 把 `enabled` 设为 `false` 可以关闭通知，省略时默认为开启。
@@ -2486,7 +2540,7 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 | 主分支已经合并，但合并后步骤或推送失败 | `failed` | 明确本地已合并及需要处理的后续步骤 |
 | `harness submit` 首次确认当前提交及交付目标的 PR/MR 已就绪 | `delivered` | 请求地址和等待平台合并的状态 |
 
-Stop 通知在 Claude Code、Codex、DeepSeek Harness 和 Antigravity 的收尾检查入口接入。
+Stop 通知在 Claude Code、Codex、DeepSeek Harness 和 Antigravity 的收尾检查入口接入，通用客户端经桥接脚本接入时同样发送，`client` 记为 `generic`。
 Agent 仍能自行继续的拦截决定不会触发通知，同一会话重复出现相同提示时使用原有的收尾状态抑制重复发送。
 提问通知走实时拦截入口：提问工具返回前回合没有结束，Stop 钩子不会触发，所以实时拦截放行后在同一条路径上识别提问。
 识别只认工具名带提问含义（例如 `AskUserQuestion`、`request_user_input`，或 MCP 工具名里的 `ask`、`question`、`clarify`）且载荷带问题正文的调用，识别不出来的一律不发。
@@ -2557,7 +2611,7 @@ Agent 应以实际门禁与交付输出为准，不能因通知失败重复执�
 | `publish [--version <v>]`、`version` | 把当前代码装进版本目录，`--version` 只能是当前代码的版本；打印版本号 |
 
 `githook` 由 git 钩子调用，不需要手工运行。
-`hook` 对 claude、codex、dsh 由生成的客户端配置调用；`--client generic` 需要在其他 Agent 里自行配置，且只支持 `pre-tool-use`，见“接入其他编码 Agent”。
+`hook` 对 claude、codex、dsh 由生成的客户端配置调用；`--client generic` 需要在其他 Agent 里自行配置 `pre-tool-use` 与 `stop` 两个事件，见“接入其他编码 Agent”。
 
 ## 信任模型与已知限制
 

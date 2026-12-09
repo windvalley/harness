@@ -81,7 +81,7 @@
     <div class="table-wrap"><table class="t-key">
       <thead><tr><th>层</th><th>何时生效</th><th>管什么</th><th>覆盖谁</th></tr></thead>
       <tbody>
-        <tr><td>① 实时拦截</td><td>支持并已启用的客户端钩子调用工具之前</td><td>读取密钥、改写门禁入口、不可逆的 git 操作、绕过开关</td><td>正确接入钩子的客户端；通用入口仅提供拦截，没有收尾检查</td></tr>
+        <tr><td>① 实时拦截</td><td>支持并已启用的客户端钩子调用工具之前</td><td>读取密钥、改写门禁入口、不可逆的 git 操作、绕过开关</td><td>正确接入钩子的客户端；通用入口提供拦截，收尾检查需客户端另行接上回合结束钩子</td></tr>
         <tr><td>② git 钩子</td><td>本机钩子安装并生效时的提交与引用更新</td><td>提交信息、暂存的密钥文件、主分支的写入</td><td>经过本机 git 钩子的客户端和人</td></tr>
         <tr><td>③ 受控交付</td><td>通过 <code>harness merge</code> 或 <code>harness submit</code> 交付时</td><td>验证证据、独立评审、实施授权、门禁改动与交付设置变化的人工确认</td><td>使用 harness 交付命令的任务</td></tr>
       </tbody>

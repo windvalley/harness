@@ -5,6 +5,8 @@
 //   { "kind": "read",   "path": "..." }
 //   { "kind": "search", "path": "...", "glob": "..." }           path、glob 可省略
 // 可选 "cwd" 与 "session_id"，含义与 Claude Code 一致。拒绝时退出码 2，原因写到 stderr。
+// 收尾检查走 --event stop，载荷只需要 "session_id" 与 "cwd"：
+// 放行退出码 0（可能给一行提示），阻止结束退出码 2、原因写到 stderr。
 const KINDS = new Set(["shell", "write", "read", "search"]);
 
 export const generic = {
@@ -34,5 +36,11 @@ export const generic = {
   },
   formatDeny(text) {
     return { exitCode: 2, stderr: `${text}\n` };
+  },
+  /** 收尾检查是流程提醒：只有明确的阻止才用退出码 2，其余情况放行，免得门禁自身的问题把会话卡住。 */
+  formatStop(output) {
+    if (output?.decision === "block") return { exitCode: 2, stderr: `${output.reason}\n` };
+    if (output?.systemMessage) return { exitCode: 0, stdout: `${output.systemMessage}\n` };
+    return { exitCode: 0 };
   },
 };

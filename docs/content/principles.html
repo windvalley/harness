@@ -70,7 +70,7 @@
     <p>拦截只管 Agent 不做错事，管不了它没做完就停下。为此支持的客户端钩子还挂了一道<strong>收尾检查</strong>：Agent 每次结束回复前，核对本会话推进过的任务是否已经交付；没有交付又没有上报阻塞时，告诉它还差哪几步，让它接着做。只差你确认门禁改动或同意方案时放行；同一状态连续拦满上限（<code>stop.idleBlocks</code>，缺省 3 次）仍没有进展时也放行，避免把会话困住，放行时会提示你会话停在哪、还欠什么，发送“继续”即可恢复，<code>harness status</code> 里也能看到。收尾检查只能降低 Agent 提前停下的概率，不能保证它不停。</p>
     <figure>
       <div class="diagram">
-        <svg viewBox="0 0 900 390" role="img" aria-label="收尾检查的判定过程：Agent 想结束回复时客户端触发 Stop 事件，入口脚本运行收尾检查，逐个核对本会话推进过的任务分支还欠什么，并与会话记录里上次拦截时的进展指纹对比。没有欠项、只差人来做、已经上报、同一状态连续拦满上限仍没有进展、收尾检查自己出错或不在 harness 项目里时都放行；仍有欠项且未拦满时输出 decision 为 block 的结果（Antigravity 转为 continue），退出码仍为 0，Agent 按 reason 里的下一步接着做，再次结束时重新核对。">
+        <svg viewBox="0 0 900 390" role="img" aria-label="收尾检查的判定过程：Agent 想结束回复时客户端触发 Stop 事件，入口脚本运行收尾检查，逐个核对本会话推进过的任务分支还欠什么，并与会话记录里上次拦截时的进展指纹对比。没有欠项、只差人来做、已经上报、同一状态连续拦满上限仍没有进展、收尾检查自己出错或不在 harness 项目里时都放行；仍有欠项且未拦满时阻止结束，Claude Code 与 Codex 输出 decision 为 block，Antigravity 转为 continue 且退出码为 0，通用客户端用退出码 2 并在标准错误里写明还差哪几步；Agent 按原因接着做，再次结束时重新核对。">
           <rect class="d-box" x="20" y="40" width="150" height="56" rx="8"/>
           <text class="d-t" x="95" y="64" text-anchor="middle">Agent 想结束</text>
           <text class="d-s" x="95" y="83" text-anchor="middle">客户端触发 Stop 事件</text>
@@ -108,8 +108,8 @@
           <text class="d-l deny" x="668" y="135">仍有欠项且未拦满</text>
           <rect class="d-box deny" x="580" y="170" width="300" height="80" rx="8"/>
           <text class="d-t" x="730" y="194" text-anchor="middle">阻止结束</text>
-          <text class="d-m" x="730" y="214" text-anchor="middle">decision: block / continue</text>
-          <text class="d-s" x="730" y="234" text-anchor="middle">退出码仍是 0，reason 写明还差哪几步</text>
+          <text class="d-m" x="730" y="214" text-anchor="middle">block / continue / 退出码 2</text>
+          <text class="d-s" x="730" y="234" text-anchor="middle">写明还差哪几步，Agent 接着做</text>
 
           <line class="d-line deny" x1="730" y1="250" x2="730" y2="296" marker-end="url(#ar-deny)"/>
           <rect class="d-box" x="580" y="300" width="300" height="76" rx="8"/>
@@ -120,7 +120,7 @@
       </div>
       <figcaption>图 6　Agent 想结束时的收尾检查。进展指纹由分支顶端提交、阻塞项和任务 Worktree 里未提交文件的内容组成；指纹变化时重新计数，同一指纹连续拦满 <code>stop.idleBlocks</code> 次后放行，账本记 <code>stop.unresolved</code>，并提示你发送“继续”恢复，避免把会话困在循环里。</figcaption>
     </figure>
-    <p>收尾检查与实时拦截的失败策略相反：实时拦截是安全边界，出错按拒绝处理；收尾检查是流程提醒，出错时放行并只提示一行，免得门禁自己的问题把会话卡住。Claude Code 对所有阻止结束的 Stop 钩子都显示 <code>Stop hook error occurred</code>，原因在随后的反馈里，不是门禁出错。</p>
+    <p>收尾检查与实时拦截的失败策略相反：实时拦截是安全边界，出错按拒绝处理；收尾检查是流程提醒，出错时放行并只提示一行，免得门禁自己的问题把会话卡住。Claude Code 对所有阻止结束的 Stop 钩子都显示 <code>Stop hook error occurred</code>，原因在随后的反馈里，不是门禁出错。经通用入口接入的客户端要在自己的回合结束钩子里转成 <code>hook --client generic --event stop</code>，约定见<a href="https://github.com/windvalley/harness/blob/main/docs/reference.md#接入其他编码-agent">接入其他编码 Agent</a>。</p>
 
     <h3 id="githooks">git 钩子：提交与主分支更新怎么被判定</h3>
     <p>git 钩子对所有客户端和人都生效，是实时拦截没接上时的兜底。安装时 harness 把检查块插在钩子脚本的最前面：已有的脚本常见写法是“没有相关改动就 <code>exit 0</code>”，追加在末尾的块会跑不到。</p>

@@ -42,7 +42,6 @@ function callOf(tool, args) {
 
 export const antigravity = {
   name: "antigravity",
-  supportsStop: true,
   validate(payload) {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "载荷必须是 JSON 对象";
     const tool = payload.toolCall?.name;
@@ -90,7 +89,7 @@ export const antigravity = {
     return payload?.fullyIdle === false;
   },
   formatStop(output) {
-    if (output?.decision === "block") return { decision: "continue", reason: output.reason };
-    return { decision: "stop", ...(output?.systemMessage ? { reason: output.systemMessage } : {}) };
+    if (output?.decision === "block") return { exitCode: 0, stdout: `${JSON.stringify({ decision: "continue", reason: output.reason })}\n` };
+    return { exitCode: 0, stdout: `${JSON.stringify({ decision: "stop", ...(output?.systemMessage ? { reason: output.systemMessage } : {}) })}\n` };
   },
 };

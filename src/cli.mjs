@@ -830,10 +830,6 @@ async function cmdHook(argv) {
     process.stderr.write(`未知客户端: ${values.client ?? "(缺失)"}\n`);
     return 2;
   }
-  if (values.event === "stop" && !adapter.supportsStop && adapter.validate) {
-    process.stderr.write("generic 客户端只支持 pre-tool-use，不支持收尾检查\n");
-    return 2;
-  }
   if (values.event === "stop") return await cmdStopHook(adapter);
   if (values.event !== "pre-tool-use") {
     process.stderr.write(`未知钩子事件: ${values.event}，可选 pre-tool-use 或 stop\n`);
@@ -871,37 +867,40 @@ async function cmdHook(argv) {
 }
 
 /**
- * Claude Code 与 Codex 的 Stop 事件输出 decision 为 block；Antigravity 由适配器转成 continue，并要求显式放行结果。
+ * Claude Code 与 Codex 的 Stop 事件输出 decision 为 block；Antigravity 由适配器转成 continue，并要求显式放行结果；
+ * 通用客户端用退出码 2 阻止结束、stderr 交回模型，与它的实时拦截一致。
  * 收尾检查出错时放行并提示，不能因为门禁自己的问题把会话困住。
  */
 async function cmdStopHook(adapter) {
   const write = (output) => {
-    const formatted = adapter.formatStop ? adapter.formatStop(output) : output;
-    if (formatted) process.stdout.write(`${JSON.stringify(formatted)}\n`);
+    if (!adapter.formatStop) {
+      if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+      return 0;
+    }
+    const formatted = adapter.formatStop(output);
+    if (!formatted) return 0;
+    if (formatted.stdout) process.stdout.write(formatted.stdout);
+    if (formatted.stderr) process.stderr.write(formatted.stderr);
+    return formatted.exitCode ?? 0;
   };
   const notice = (text) => write({ systemMessage: `[harness] ${text}` });
   let payload;
   try {
     payload = JSON.parse(readFileSync(0, "utf8"));
   } catch {
-    notice("收尾检查的输入不是有效 JSON，本次放行");
-    return 0;
+    return notice("收尾检查的输入不是有效 JSON，本次放行");
   }
   try {
-    if (adapter.skipStop?.(payload)) {
-      write(null);
-      return 0;
-    }
+    if (adapter.skipStop?.(payload)) return write(null);
     const { cwd, session } = hookContext(adapter, payload);
     const outcome = stopCheck({ cwd, client: adapter.name, session });
     await afterStop(outcome, { cwd, client: adapter.name, session });
-    if (outcome.decision === "block") write({ decision: "block", reason: outcome.reason });
-    else if (outcome.notice) notice(outcome.notice);
-    else if (adapter.formatStop) write(null);
+    if (outcome.decision === "block") return write({ decision: "block", reason: outcome.reason });
+    if (outcome.notice) return notice(outcome.notice);
+    return adapter.formatStop ? write(null) : 0;
   } catch (error) {
-    notice(`收尾检查出错，本次放行: ${error.message}`);
+    return notice(`收尾检查出错，本次放行: ${error.message}`);
   }
-  return 0;
 }
 
 function cmdCheck(argv) {
