@@ -33,7 +33,7 @@ export function checkReviewGate({ project, root, branch, mainRef, mainCommit, br
     }
     return {
       state: "ok", record,
-      detail: `评审通过（需求符合度 ${record.requirementFit?.rating ?? "?"}，工程质量 ${record.engineeringQuality?.rating ?? "?"}，清单来源 ${record.acceptanceSource ?? "无"}，评审者 ${reviewerSummary(record)}）${fallback}`,
+      detail: `评审通过（需求符合度 ${record.requirementFit?.rating ?? "?"}，工程质量 ${record.engineeringQuality?.rating ?? "?"}，清单来源 ${record.acceptanceSource ?? "无"}，评审者 ${reviewerSummary(record)}${record.incremental ? `，增量评审（基线 ${record.incremental.inheritedCommit.slice(0, 10)}，已合入）` : ""}）${fallback}`,
     };
   }
 

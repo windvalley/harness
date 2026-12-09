@@ -67,7 +67,7 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
   attest   --branch <名称> --check <检查ID> --command <实际命令> --report <报告> [--note <摘要>] [--at <提交>]
                                                     登记已成功的外部检查，绑定检查定义与覆盖文件；合并后检查用 --at 指定被测的主分支提交
   review   --branch <名称> [--exploratory] [--fresh] [--json]
-                                                    独立评审；同一提交复用结果，--fresh 可重评；达到连续拒绝上限后停止正式评审，0 表示不设上限，探索性结果与正式证据隔离
+                                                    独立评审；同一提交复用结果，上一轮通过且已合入时只评新增 delta；--fresh 全量重评；达到连续拒绝上限后停止正式评审，0 表示不设上限，探索性结果与正式证据隔离
   review-plan --branch <名称> [--all]               方案评审：只给建议，默认只展示 high 及以上，--all 展示全部
               [--timeout-seconds <秒>] [--attempt-timeout-seconds <秒>] [--max-queries <次>]
                                                     总时限默认 ${DEFAULT_PLAN_TIMEOUT_SECONDS} 秒，单次默认 ${DEFAULT_PLAN_ATTEMPT_TIMEOUT_SECONDS} 秒，读仓库最多 ${DEFAULT_PLAN_MAX_QUERIES} 次
@@ -383,6 +383,7 @@ async function cmdReview(argv) {
     const lines = [
       `评审结论: ${record.verdict}`,
       `  结果类型: ${record.outcome === "exploratory" ? "探索性评审，不是正式交付证据" : "正式评审"}`,
+      ...(record.incremental ? [`  增量评审: 继承提交 ${record.incremental.inheritedCommit.slice(0, 12)} 的通过结论，只评之后新增的 ${record.incremental.commits} 个提交`] : []),
       ...(record.rejectionReasons?.length ? [`  拒绝原因: ${record.rejectionReasons.join(", ")}`] : []),
       `  需求符合度: ${record.requirementFit?.rating} - ${record.requirementFit?.evidence ?? ""}`,
       `  工程质量: ${record.engineeringQuality?.rating} - ${record.engineeringQuality?.evidence ?? ""}`,

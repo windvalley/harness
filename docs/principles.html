@@ -20,7 +20,7 @@
 
 <script src="assets/docs.js?v=acdbbf2b96" defer></script>
 </head>
-<body data-page="principles" data-index="3a2139b0d7">
+<body data-page="principles" data-index="bf39619197">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -403,6 +403,7 @@
       <li>提交说明标明是实现方自述，只用来理解意图；说法与 diff 不符时，评审会作为发现报出来。</li>
       <li>diff 超过 <code>review.maxDiffChars</code>（默认 300000 字符）且无法通过折叠整文件删除缩短时，自动分批评审再做全局集成评审；完整结束且覆盖全部 diff 才计一轮。</li>
       <li>有验收清单 <code>.harness/acceptance/&lt;分支名&gt;.md</code> 时评审逐条核对，需求符合度为 <code>unknown</code> 或 <code>unmet</code> 都会被拒绝。</li>
+      <li>同一任务分支上一轮评审通过且已合入主分支后，再提交时默认只评新增的 delta，并继承那次通过的结论，与验证的复用机制同理；验收清单没有变化时，已合入部分的需求由既有结论覆盖。<code>--fresh</code> 强制全量重评。</li>
       <li>连续正式拒绝达到正数配置的 <code>review.consecutiveRejects</code>（默认 6）后，保留拒绝结论，不再因评审修复或重评。其他门禁满足后直接交付，在收尾汇报中说明轮次、拒绝原因和主要发现。设为 0 表示不设置拒绝上限，评审拒绝会持续阻塞交付，直到评审通过或关闭 <code>merge.requireReview</code>。</li>
     </ul>
 
