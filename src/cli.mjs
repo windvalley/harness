@@ -871,8 +871,8 @@ async function cmdHook(argv) {
     return postToolUse ? 0 : fail("钩子输入不是有效 JSON，按失败处理");
   }
   if (postToolUse) {
-    const { cwd, session } = hookContext(adapter, payload);
-    await notifyQuestion({ adapter, payload, event: values.event, cwd, session });
+    const { cwd, session, sessionName } = hookContext(adapter, payload);
+    await notifyQuestion({ adapter, payload, event: values.event, cwd, session, sessionName });
     return 0;
   }
   const invalid = adapter.validate?.(payload);
@@ -886,8 +886,8 @@ async function cmdHook(argv) {
     return rendered.exitCode;
   }
   // 等待用户回答的工具在放行后通知，避免工具等到用户回答才触发后置钩子。
-  const { cwd, session } = hookContext(adapter, payload);
-  await notifyQuestion({ adapter, payload, cwd, session });
+  const { cwd, session, sessionName } = hookContext(adapter, payload);
+  await notifyQuestion({ adapter, payload, cwd, session, sessionName });
   const allowed = adapter.formatAllow?.();
   if (allowed?.stdout) process.stdout.write(allowed.stdout);
   return allowed?.exitCode ?? 0;
@@ -919,9 +919,9 @@ async function cmdStopHook(adapter) {
   }
   try {
     if (adapter.skipStop?.(payload)) return write(null);
-    const { cwd, session } = hookContext(adapter, payload);
+    const { cwd, session, sessionName } = hookContext(adapter, payload);
     const outcome = stopCheck({ cwd, client: adapter.name, session });
-    await afterStop(outcome, { cwd, client: adapter.name, session });
+    await afterStop(outcome, { cwd, client: adapter.name, session, sessionName });
     if (outcome.decision === "block") return write({ decision: "block", reason: outcome.reason });
     if (outcome.notice) return notice(outcome.notice);
     return adapter.formatStop ? write(null) : 0;

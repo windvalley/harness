@@ -4,8 +4,8 @@
 //   { "kind": "write",  "path": "...", "content": "..." }        content 可省略；一次改多个文件时可用 "paths": [...]
 //   { "kind": "read",   "path": "..." }
 //   { "kind": "search", "path": "...", "glob": "..." }           path、glob 可省略
-// 可选 "cwd" 与 "session_id"，含义与 Claude Code 一致。拒绝时退出码 2，原因写到 stderr。
-// 收尾检查走 --event stop，载荷只需要 "session_id" 与 "cwd"：
+// 可选 "cwd"、"session_id" 与通知展示的 "session_name"，前两者含义与 Claude Code 一致。拒绝时退出码 2，原因写到 stderr。
+// 收尾检查走 --event stop，载荷需要 "session_id" 与 "cwd"，可另带 "session_name"：
 // 放行退出码 0（可能给一行提示），阻止结束退出码 2、原因写到 stderr。
 const KINDS = new Set(["shell", "write", "read", "search"]);
 

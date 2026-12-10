@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { buildMessage, deliver, formatLocalTime, loadNotifyConfig, notifyBestEffort, notifyFile } from "../src/notify/notify.mjs";
 
@@ -134,6 +134,52 @@ test("禁用开关、禁用配置及缺失配置均不发请求", async (t) => {
   write(config);
   await notifyBestEffort({ ...options, env: { ...options.env, HARNESS_NOTIFY: "off" } });
   assert.equal(requests, 0);
+});
+
+test("五类客户端都显示会话名称，元数据不可用时保留会话标识", async (t) => {
+  const { dir, file, write } = fixture(t);
+  write({ ...config, channels: [channels[2]] });
+  const home = join(dir, "home");
+  const codexHome = join(dir, "codex-home");
+  const dshHome = join(dir, "dsh-home");
+  const writeLocal = (path, value) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, value);
+  };
+  const projectDir = dir.replace(/[^A-Za-z0-9]/g, "-");
+  writeLocal(join(home, ".claude/projects", projectDir, "session-1/custom-title.json"), JSON.stringify({ customTitle: "Claude 发布检查" }));
+  writeLocal(join(codexHome, "session_index.jsonl"), `${JSON.stringify({ id: "session-1", thread_name: "Codex 发布检查" })}\n`);
+  writeLocal(join(dshHome, "storages/session_projcache/sessions/session-1.json"), JSON.stringify({ record: { rows: { title: { val: "DSH 发布检查" } } } }));
+  const cases = [
+    { client: "claude", expected: "Claude 发布检查" },
+    { client: "codex", expected: "Codex 发布检查", env: { CODEX_HOME: codexHome } },
+    { client: "dsh", expected: "DSH 发布检查", env: { DSH_HOME: dshHome } },
+    { client: "antigravity", expected: "Antigravity 发布检查" },
+    { client: "generic", expected: "通用客户端发布检查", sessionName: "通用客户端发布检查" },
+  ];
+  const messages = [];
+  const options = {
+    cwd: dir, kind: "question", session: "session-1", items: ["继续吗？"], at: "2026-12-10 17:04:04",
+    home, spawnImpl: (command, args) => {
+      assert.equal(command, "sqlite3");
+      assert.equal(args[0], "-readonly");
+      return { status: 0, stdout: JSON.stringify([{ title: "", preview: "Antigravity 发布检查" }]) };
+    },
+    fetchImpl: async (_url, request) => {
+      messages.push(JSON.parse(request.body));
+      return new Response(null, { status: 204 });
+    },
+  };
+  for (const item of cases) {
+    await notifyBestEffort({ ...options, ...item, env: { HARNESS_NOTIFY_FILE: file, ...item.env } });
+  }
+  assert.deepEqual(messages.map((message) => message.session), cases.map((item) => item.expected));
+
+  await notifyBestEffort({
+    ...options, client: "antigravity", env: { HARNESS_NOTIFY_FILE: file },
+    spawnImpl: () => ({ status: 1, stdout: "" }),
+  });
+  assert.equal(messages.at(-1).session, "session-1");
 });
 
 test("通知时间使用本机时区并省略毫秒和偏移", () => {

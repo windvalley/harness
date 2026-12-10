@@ -12,7 +12,12 @@ export function hookContext(adapter, payload) {
   const specific = adapter.context?.(payload) ?? {};
   const cwd = specific.cwd || payload?.cwd || process.cwd();
   const session = specific.session_id ?? payload?.session_id;
-  return { cwd, session: typeof session === "string" && session ? session : null };
+  const sessionName = specific.session_name ?? payload?.session_name;
+  return {
+    cwd,
+    session: typeof session === "string" && session ? session : null,
+    sessionName: typeof sessionName === "string" && sessionName.trim() ? sessionName.trim() : null,
+  };
 }
 
 export function contextFor(root) {
@@ -120,7 +125,7 @@ function noteBranches(touched, options) {
  *   name                 客户端标识
  *   normalize(payload)   返回 { call, tool } 或 null（无法识别的工具放行）
  *   formatDeny(text)     返回 { exitCode, stdout, stderr }
- *   context(payload)     可选，提取 cwd 与 session_id；缺省读载荷的同名字段
+ *   context(payload)     可选，提取 cwd、session_id 与通知展示的 session_name；缺省读载荷的同名字段
  *   formatAllow()        可选，客户端要求显式放行 JSON 时返回输出
  *   formatError(text)    可选，把载荷或配置错误转成客户端原生拒绝结果
  *   skipStop(payload)    可选，客户端尚有后台工作等情况下不做收尾检查

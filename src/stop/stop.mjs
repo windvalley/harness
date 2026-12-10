@@ -358,7 +358,7 @@ export function stopCheck({ cwd, client, session }) {
 }
 
 /** Stop 放行且确实需要人处理时发送通知，通知异常不能影响钩子结果。 */
-export async function afterStop(outcome, { cwd, client, session, env, home, fetchImpl } = {}) {
+export async function afterStop(outcome, { cwd, client, session, sessionName, env, home, fetchImpl } = {}) {
   if (outcome?.decision !== "allow" || !outcome.notice) return;
   try {
     const { notifyBestEffort } = await import("../notify/notify.mjs");
@@ -377,6 +377,7 @@ export async function afterStop(outcome, { cwd, client, session, env, home, fetc
       client,
       branch,
       session,
+      sessionName,
       env,
       home,
       fetchImpl,
