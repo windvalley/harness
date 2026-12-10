@@ -10,6 +10,7 @@ import { planGitignore, SHIM_REL, verifyShimIgnore } from "./install-ignore.mjs"
 import { withInstallLock } from "./install-lock.mjs";
 import { inspectDirectory, statIfPresent } from "./install-paths.mjs";
 import { registerProjectBestEffort } from "../observability/projects.mjs";
+import { CLAUDE_WRAP_UP_TOOL } from "../notify/question.mjs";
 import {
   applyProjectChanges, createProjectChanges, HOOK_NAMES, installCheckout, installLocation, parseInstallJson,
   pendingInstallState, readRegularText, replaceInstallFile, validateProjectInstall, withProjectInstallLock,
@@ -40,6 +41,9 @@ if [ ! -f "$entry" ]; then
   msg="[harness] 本机没有安装门禁锁定的版本 $HARNESS_VERSION。请用户在自己的终端（Claude Code 里可在输入框用 ! 前缀）于项目目录运行 node <harness 仓库>/bin/harness.mjs install --local"
   # 实时拦截在未安装时一律拒绝：放行等于门禁不存在。Claude 以退出码 2 拒绝，Codex 与 Antigravity 读各自的 JSON 判定。
   if [ "$1" = "hook" ]; then
+    if [ "$4" = "--event" ] && [ "$5" = "post-tool-use" ]; then
+      exit 0
+    fi
     # 收尾检查只提示不拦：拦下会让会话停不下来。
     if [ "$4" = "--event" ] && [ "$5" = "stop" ]; then
       if [ "$3" = "antigravity" ]; then
@@ -399,18 +403,26 @@ export function isHarnessClientHook(command) {
   return /\.harness\/bin\/harness"?\s+hook\s+--client\b/.test(text) || /\.harness\/bin\/(claude|codex)-hook\.mjs/.test(text);
 }
 
+/** 移除 Harness 的处理器。匹配组里的其他处理器继续使用原来的设置。 */
+export function withoutHarnessClientHooks(entries) {
+  return entries.flatMap((entry) => {
+    const handlers = entry.hooks ?? [entry];
+    const kept = handlers.filter((item) => !isHarnessClientHook(item.command));
+    if (kept.length === handlers.length) return [entry];
+    return kept.length > 0 ? [{ ...entry, hooks: kept }] : [];
+  });
+}
+
 function keepEntries(entries, takeOver, file) {
   const invalid = () => new Error(`${file} 的钩子事件配置无效，应是钩子对象数组`);
   if (entries === undefined) return [];
   if (!Array.isArray(entries)) throw invalid();
-  return entries.filter((entry) => {
+  for (const entry of entries) {
     const handlers = entry?.hooks ?? [entry];
     if (!Array.isArray(handlers) || !entry || typeof entry !== "object" || Array.isArray(entry) ||
         handlers.some((item) => !item || typeof item !== "object" || Array.isArray(item))) throw invalid();
-    const commands = handlers.map((item) => item.command);
-    if (commands.some(isHarnessClientHook)) return false;
-    return !takeOver;
-  });
+  }
+  return takeOver ? [] : withoutHarnessClientHooks(entries);
 }
 
 const ANTIGRAVITY_HOOK_COMMAND = '"$(git rev-parse --show-toplevel)/.harness/bin/harness" hook --client antigravity';
@@ -418,8 +430,7 @@ const CLAUDE_HOOK_COMMAND = '"$CLAUDE_PROJECT_DIR/.harness/bin/harness" hook --c
 const CODEX_HOOK_COMMAND = '"$(git rev-parse --show-toplevel)/.harness/bin/harness" hook --client codex';
 // 收尾检查挂在 Stop 事件上；入口 shim 按第 4、5 个参数识别它，参数顺序不能改。
 const STOP_SUFFIX = " --event stop";
-// Claude Code 的 PreToolUse 匹配范围：拦截只关心下面这些工具，提问通知要能认出来。
-// AskUserQuestion 是内置提问工具；mcp__.* 记住所有 MCP 工具，提问卡片与业务提问工具都从这里经过。
+// Claude Code 的 PreToolUse 匹配范围覆盖拦截用到的工具、内置问答和各类 MCP 提问工具。
 const CLAUDE_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|AskUserQuestion|mcp__.*";
 
 /**
@@ -432,10 +443,10 @@ function withStopHook(hooks, command, file, flat = false) {
 }
 
 /**
- * Claude Code 与 Codex 的 PreToolUse 和 Stop 钩子配置；保留文件里其他设置。
+ * Claude Code 与 Codex 的拦截和收尾钩子配置，以及 Claude Desktop 提问回执的配置。
  * 其他工具的 PreToolUse 钩子默认保留，takeOver 时移除。
  */
-function planClientHooks({ file, changes, takeOver, command, matcher }) {
+function planClientHooks({ file, changes, takeOver, command, matcher, postMatcher }) {
   const text = changes.read(file);
   const current = text === null ? {} : parseInstallJson(text, file);
   const hooks = current.hooks ?? {};
@@ -443,6 +454,10 @@ function planClientHooks({ file, changes, takeOver, command, matcher }) {
   const kept = keepEntries(hooks.PreToolUse, takeOver, file);
   const ours = { matcher, hooks: [{ type: "command", command }] };
   current.hooks = withStopHook({ ...hooks, PreToolUse: [...kept, ours] }, command + STOP_SUFFIX, file);
+  if (postMatcher) {
+    const hook = { type: "command", command: `${command} --event post-tool-use` };
+    current.hooks.PostToolUse = [...keepEntries(hooks.PostToolUse, false, file), { matcher: postMatcher, hooks: [hook] }];
+  }
   changes.set(file, `${JSON.stringify(current, null, 2)}\n`);
   return file;
 }
@@ -636,6 +651,7 @@ export function runProjectInstall({ cwd, command, dryRun = false, force = false,
     if (!local) {
       install.claude = planClientHooks({
         file: join(root, ".claude", "settings.json"), changes, takeOver, command: CLAUDE_HOOK_COMMAND, matcher: CLAUDE_MATCHER,
+        postMatcher: CLAUDE_WRAP_UP_TOOL,
       });
       install.codex = planClientHooks({ file: join(root, ".codex", "hooks.json"), changes, takeOver, command: CODEX_HOOK_COMMAND, matcher: "*" });
       install.antigravity = planAntigravityHooks({ root, changes, takeOver });

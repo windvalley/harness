@@ -3,13 +3,16 @@ import { join } from "node:path";
 import { markProjectBestEffort } from "../observability/projects.mjs";
 import { homedir } from "node:os";
 import { commonDir, git, repoRoot } from "../lib/git.mjs";
-import { gitHooksDir, HOOK_NAMES, hooksPathState, isHarnessClientHook, stripHookBlock, worktreeHooksConfig } from "./install.mjs";
+import { gitHooksDir, HOOK_NAMES, hooksPathState, isHarnessClientHook, stripHookBlock, withoutHarnessClientHooks, worktreeHooksConfig } from "./install.mjs";
 import { removeManagedBlock } from "./managed.mjs";
 import { installLocation, pendingInstallState } from "./install-transaction.mjs";
 
 const HOOK_MARK = "# harness:hook";
-const CLIENT_FILES = [".claude/settings.json", ".codex/hooks.json"];
 const CLIENT_EVENTS = ["PreToolUse", "Stop"];
+const CLIENT_FILES = [
+  [".claude/settings.json", [...CLIENT_EVENTS, "PostToolUse"]],
+  [".codex/hooks.json", CLIENT_EVENTS],
+];
 
 function harnessEntries(list) {
   return Array.isArray(list) ? list.filter((entry) => (entry.hooks ?? [entry]).some((item) => isHarnessClientHook(item.command))) : [];
@@ -39,7 +42,7 @@ function plan({ root }) {
     }
   }
 
-  for (const rel of CLIENT_FILES) {
+  for (const [rel, events] of CLIENT_FILES) {
     const file = join(root, rel);
     if (!existsSync(file)) continue;
     let config;
@@ -48,8 +51,8 @@ function plan({ root }) {
     } catch {
       continue;
     }
-    if (CLIENT_EVENTS.some((event) => harnessEntries(config?.hooks?.[event]).length > 0)) {
-      targets.push({ kind: "client", rel: `${rel} 的 harness 钩子`, file, config });
+    if (events.some((event) => harnessEntries(config?.hooks?.[event]).length > 0)) {
+      targets.push({ kind: "client", rel: `${rel} 的 harness 钩子`, file, config, events });
     }
   }
 
@@ -96,10 +99,10 @@ function applyOne(target, root) {
     }
     case "client": {
       const config = target.config;
-      for (const event of CLIENT_EVENTS) {
+      for (const event of target.events) {
         const list = config.hooks[event];
         if (!Array.isArray(list)) continue;
-        const kept = list.filter((entry) => !harnessEntries([entry]).length);
+        const kept = withoutHarnessClientHooks(list);
         if (kept.length === 0) delete config.hooks[event];
         else config.hooks[event] = kept;
       }

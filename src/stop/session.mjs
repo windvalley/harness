@@ -129,17 +129,31 @@ export function noteSession(root, { client, session, branches }) {
   saveSession(root, state);
 }
 
-/**
- * 记下会话最近一次已经通知过的提问，返回这次是否需要通知。
- * 同一会话里内容相同的问题只通知一次；会话记录同时服务收尾检查，写入失败按需要通知处理。
- */
-export function noteQuestion(root, { client, session, fingerprint }) {
-  if (!session || !fingerprint) return false;
-  let state;
+function claimQuestionToolUse(root, { client, session, toolUseId }) {
+  const key = createHash("sha256").update(JSON.stringify([client, session, toolUseId])).digest("hex");
+  const file = join(sessionsDir(root), `${key}.question`);
   try {
-    state = readSession(root, { client, session });
-    if (state?.lastQuestion === fingerprint) return false;
-    state = state ?? { client, session, branches: {} };
+    // 多个进程重放同一回执时只有一个能创建标记。标记随会话文件一起清理。
+    writeFileSync(file, "", { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * 记下提问，返回这次是否需要通知。
+ * 同一回执或紧接着出现的相同问题只通知一次。写入失败按需要通知处理。
+ */
+export function noteQuestion(root, { client, session, fingerprint, toolUseId }) {
+  if (!session || !fingerprint) return false;
+  try {
+    const existing = readSession(root, { client, session });
+    if (!existing) pruneSessions(root);
+    if (toolUseId && !claimQuestionToolUse(root, { client, session, toolUseId })) return false;
+    if (existing?.lastQuestion === fingerprint) return false;
+    const state = existing ?? { client, session, branches: {} };
     // 记录同时服务收尾检查，缺失的字段按空补齐，避免旧记录让收尾检查出错。
     if (!state.branches || typeof state.branches !== "object") state.branches = {};
     state.lastQuestion = fingerprint;

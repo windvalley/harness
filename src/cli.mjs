@@ -115,7 +115,8 @@ const USAGE = `harness <命令> [参数]    任一命令加 --help 查看该命�
 
 客户端与钩子入口
   githook  <pre-commit|commit-msg|reference-transaction>   由 git 钩子调用
-  hook     --client <claude|codex|dsh|antigravity|generic> [--event <pre-tool-use|stop>]   由客户端钩子调用，读 stdin；stop 是收尾检查
+  hook     --client <claude|codex|dsh|antigravity|generic> [--event <pre-tool-use|post-tool-use|stop>]
+           由客户端钩子调用，读 stdin。post-tool-use 接收 Claude Desktop 提问回执，stop 是收尾检查
   check    --kind <shell|write|read|search|commit> [--command <命令>] [--path <路径>] [--content <内容>] [--glob <模式>] [--on-main] [--linked-worktree] [--ignored]   手工判定一次调用；shell 用 --command，其余用 --path
 
 人用
@@ -851,8 +852,9 @@ async function cmdHook(argv) {
     return 2;
   }
   if (values.event === "stop") return await cmdStopHook(adapter);
-  if (values.event !== "pre-tool-use") {
-    process.stderr.write(`未知钩子事件: ${values.event}，可选 pre-tool-use 或 stop\n`);
+  const postToolUse = values.event === "post-tool-use";
+  if (values.event !== "pre-tool-use" && !postToolUse) {
+    process.stderr.write(`未知钩子事件: ${values.event}，可选 pre-tool-use、post-tool-use 或 stop\n`);
     return 2;
   }
   const fail = (text) => {
@@ -866,7 +868,12 @@ async function cmdHook(argv) {
   try {
     payload = JSON.parse(readFileSync(0, "utf8"));
   } catch {
-    return fail("钩子输入不是有效 JSON，按失败处理");
+    return postToolUse ? 0 : fail("钩子输入不是有效 JSON，按失败处理");
+  }
+  if (postToolUse) {
+    const { cwd, session } = hookContext(adapter, payload);
+    await notifyQuestion({ adapter, payload, event: values.event, cwd, session });
+    return 0;
   }
   const invalid = adapter.validate?.(payload);
   if (invalid) return fail(`${adapter.name} 载荷不合约定，按失败处理: ${invalid}`);
@@ -878,7 +885,7 @@ async function cmdHook(argv) {
     process.stderr.write(rendered.stderr);
     return rendered.exitCode;
   }
-  // 提问要等用户回答，回合不会结束，Stop 钩子不会触发；通知挂在放行之后，识别不出来或出错都不影响放行。
+  // 等待用户回答的工具在放行后通知，避免工具等到用户回答才触发后置钩子。
   const { cwd, session } = hookContext(adapter, payload);
   await notifyQuestion({ adapter, payload, cwd, session });
   const allowed = adapter.formatAllow?.();
@@ -1409,7 +1416,7 @@ function cmdInstall(argv) {
   print(`已安装版本 ${result.published.version}，入口 ${result.shim}`);
   for (const hook of result.hooks.hooks) print(`  git 钩子 ${hook.file}${hook.updated ? "(已接入)" : "(已存在)"}`);
   if (result.hooksPath) print(`  ${formatHooksPath(result.hooksPath)}`);
-  print(`  Claude PreToolUse: ${result.claude}`);
+  print(`  Claude hooks: ${result.claude}`);
   print(`  Codex hooks: ${result.codex}`);
   print(`  ${formatDshPlugin(result.dsh)}`);
   if (result.shimTracked === false) print("  下一步: 提交 .harness/bin/harness，否则 Linked Worktree 里没有入口");

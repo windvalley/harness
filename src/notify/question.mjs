@@ -4,10 +4,9 @@ import { loadGuardProject } from "../lib/config.mjs";
 import { notifyBestEffort } from "./notify.mjs";
 import { noteQuestion } from "../stop/session.mjs";
 
-// 提问发生在回合中途：工具还没返回，回合没有结束，Stop 钩子不会触发。
-// 所以提问通知挂在实时拦截（PreToolUse）入口上，按工具名与载荷形状识别，识别不了的一律不发。
-// 识别只看载荷本身，不绑定某个客户端的工具清单：Claude Code 的 AskUserQuestion、
-// 各类 MCP 提问工具与 Codex 的 request_user_input 都从同一条路径经过。
+// 等待回答的工具在 PreToolUse 通知，否则用户回答前工具不会返回。
+// Claude Desktop 的 wrap_up 会先展示卡片并返回回执，只有确认展示后才通知。
+export const CLAUDE_WRAP_UP_TOOL = "mcp__ccd_turn__wrap_up";
 
 // 工具名最后一段（MCP 工具形如 mcp__<server>__<tool>）按小写比较。
 const ASK_TOOL_NAMES = new Set([
@@ -80,14 +79,22 @@ function questionFingerprint(tool, found) {
   return createHash("sha256").update([tool, found.text, ...found.options].join("\0")).digest("hex").slice(0, 32);
 }
 
-/**
- * 实时拦截放行后调用：这次调用是在向用户提问时发送一条本机通知。
- * 任何异常都只吞掉，不能影响钩子的放行结果；没有会话标识或不在项目里时不发。
- */
-export async function notifyQuestion({ adapter, payload, cwd, session, env = process.env, home, fetchImpl } = {}) {
+function wrapUpShown(response) {
+  // wrap_up 成功也可能返回未展示卡片，确认回执的第一段文本表明卡片已显示。
+  const first = Array.isArray(response) ? response[0] : null;
+  const receipt = first?.type === "text" ? first.text : response;
+  return text(receipt)?.startsWith("Shown in the next-step box.");
+}
+
+/** 尽力发送提问通知。识别失败、缺少会话标识、未接入项目或发送出错时直接返回。 */
+export async function notifyQuestion({ adapter, payload, event = "pre-tool-use", cwd, session, env = process.env, home, fetchImpl } = {}) {
   try {
     const call = callOf(payload);
     if (!call) return;
+    const desktopWrapUp = adapter?.name === "claude" && call.tool === CLAUDE_WRAP_UP_TOOL;
+    const postToolUse = event === "post-tool-use";
+    if (postToolUse !== desktopWrapUp) return;
+    if (postToolUse && (payload.hook_event_name !== "PostToolUse" || !wrapUpShown(payload.tool_response))) return;
     const found = questionFrom(call.tool, call.input);
     if (!found || !cwd || !session) return;
     let project;
@@ -105,7 +112,12 @@ export async function notifyQuestion({ adapter, payload, cwd, session, env = pro
     } catch {
       return;
     }
-    if (!noteQuestion(root, { client: adapter?.name, session, fingerprint: questionFingerprint(call.tool, found) })) return;
+    if (!noteQuestion(root, {
+      client: adapter?.name,
+      session,
+      fingerprint: questionFingerprint(call.tool, found),
+      toolUseId: postToolUse ? text(payload.tool_use_id) : null,
+    })) return;
     const item = found.options.length > 0 ? `${found.text}（${found.options.join(" / ")}）` : found.text;
     await notifyBestEffort({ cwd, kind: "question", items: [item], client: adapter?.name, branch, session, env, home, fetchImpl });
   } catch {

@@ -14,6 +14,7 @@ import { policyProblems } from "../policy/schema.mjs";
 import { extendedChecks, verifyConfigProblems } from "../verify/verify.mjs";
 import { packageVersion, MARK_START } from "./managed.mjs";
 import { leftoverWorktrees } from "../worktree/clean.mjs";
+import { CLAUDE_WRAP_UP_TOOL } from "../notify/question.mjs";
 import { findOpen, platformRepo, platformStatus } from "../delivery/platform.mjs";
 import { describeRegistration, dshRegistrations } from "./dsh.mjs";
 import { installLocation, pendingInstallState } from "./install-transaction.mjs";
@@ -123,7 +124,18 @@ function gitHookChecks(root) {
   return checks;
 }
 
-/** 客户端配置里 harness 的实时拦截（PreToolUse）与收尾检查（Stop）各自是否接入；question 表示拦截匹配范围能覆盖提问工具。 */
+function matchesClaudeWrapUp(matcher) {
+  if (matcher === undefined || matcher === "" || matcher === "*") return true;
+  if (typeof matcher !== "string") return false;
+  if (/^[\w,| -]+$/.test(matcher)) return matcher.split(/[|,]/).some((name) => name.trim() === CLAUDE_WRAP_UP_TOOL);
+  try {
+    return new RegExp(matcher).test(CLAUDE_WRAP_UP_TOOL);
+  } catch {
+    return false;
+  }
+}
+
+/** 检查客户端配置里的拦截、收尾检查和提问通知。 */
 function clientHookInstalled(file) {
   const entries = (list) => (list ?? []).filter((entry) => (entry.hooks ?? []).some((item) => isHarnessClientHook(item.command)));
   const has = (list) => entries(list).length > 0;
@@ -132,12 +144,18 @@ function clientHookInstalled(file) {
     const matcher = typeof entry.matcher === "string" ? entry.matcher : "";
     return matcher === "" || matcher === "*" || /AskUserQuestion|mcp__/.test(matcher);
   });
-  if (!existsSync(file)) return { guard: false, stop: false, question: false };
+  const missing = { guard: false, stop: false, question: false, postQuestion: false };
+  if (!existsSync(file)) return missing;
   try {
     const hooks = JSON.parse(readFileSync(file, "utf8"))?.hooks ?? {};
-    return { guard: has(hooks.PreToolUse), stop: has(hooks.Stop), question: coversQuestion(hooks.PreToolUse) };
+    const postQuestion = Array.isArray(hooks.PostToolUse) && hooks.PostToolUse.some((entry) => (
+      matchesClaudeWrapUp(entry?.matcher) && Array.isArray(entry?.hooks) && entry.hooks.some((item) => (
+        isHarnessClientHook(item?.command) && /hook\s+--client\s+claude\s+--event[=\s]+post-tool-use\s*$/.test(item.command)
+      ))
+    ));
+    return { guard: has(hooks.PreToolUse), stop: has(hooks.Stop), question: coversQuestion(hooks.PreToolUse), postQuestion };
   } catch {
-    return { guard: false, stop: false, question: false };
+    return missing;
   }
 }
 
@@ -284,13 +302,16 @@ export function doctor({ cwd = process.cwd(), checkRemote = false } = {}) {
   checks.push(deliveryCheck(root, { checkRemote }));
 
   const claude = clientHookInstalled(join(root, ".claude", "settings.json"));
+  const desktopQuestion = claude.postQuestion
+    ? "Claude Desktop 提问回执（PostToolUse）已接入"
+    : "Claude Desktop 提问回执（PostToolUse）未接入，在任务分支运行 harness install 重新生成后由人确认合入";
   checks.push({
     id: "client:claude",
     ok: claude.guard && claude.stop,
     detail: !claude.guard
       ? "未接入 Claude Code 的项目设置文件"
       : claude.stop
-        ? `PreToolUse 与收尾检查 Stop 配置已接入${claude.question ? "，提问工具在匹配范围内" : `；${QUESTION_MISSING}`}`
+        ? `PreToolUse 与收尾检查 Stop 配置已接入。${claude.question ? "提问工具在匹配范围内" : QUESTION_MISSING}。${desktopQuestion}`
         : `PreToolUse 已接入；${STOP_MISSING}`,
   });
 

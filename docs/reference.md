@@ -253,7 +253,9 @@ node ~/github/harness/bin/harness.mjs sync                                    # 
 5. `pre-commit`、`commit-msg`、`reference-transaction` 三个 git 钩子。
    harness 的块插在原有脚本之前，调用主 Worktree 的入口，只在主分支上已有 `.harness/config.json` 时生效。
    配置了 `git.hooksDir` 时改为整份生成在那个目录，见“由 harness 接管 git 钩子目录”。
-6. `.agents/hooks.json`、`.claude/settings.json` 与 `.codex/hooks.json` 里的 `PreToolUse` 拦截和 `Stop` 收尾检查，文件里的其他设置原样保留。
+6. `.agents/hooks.json`、`.claude/settings.json` 与 `.codex/hooks.json` 里的 `PreToolUse` 拦截和 `Stop` 收尾检查。
+   `.claude/settings.json` 还接入 `PostToolUse`，用来接收 Claude Desktop 提问卡片的展示回执。
+   默认保留原有设置和其他处理器。
    `policy.json` 启用 `secrets`、`git-safety`、`gate-self` 与 `plan-first` 四个预设。
 7. `AGENTS.md` 里的托管块；项目的 `.gitignore` 会连带忽略入口时（例如全局忽略 `bin/`），自动放行入口。
 8. 本机共用的 DeepSeek Harness 插件 `~/.local/share/harness/dsh-plugin/`，见“客户端那一侧”。
@@ -2547,7 +2549,7 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 
 | 触发时刻 | `kind` | 内容 |
 | --- | --- | --- |
-| Agent 调用提问工具，等待用户回答 | `question` | 问题正文与可选答案；同一会话里内容相同的问题只发一次 |
+| Agent 通过提问工具等待用户回答 | `question` | 问题正文与可选答案，同一会话里连续出现的相同问题只发一次 |
 | Stop 放行且有新的待人工提示 | `waiting` | 例如方案待实施授权、门禁改动待确认、有效上报待答复 |
 | 相同进展反复拦截，达到 `stop.idleBlocks` 后放行 | `stalled` | 尚未完成的欠项及待人工事项 |
 | `harness merge` 实际完成本地合并以及已配置的推送 | `delivered` | 主分支、提交短 SHA、推送结果 |
@@ -2556,9 +2558,12 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 
 Stop 通知在 Claude Code、Codex、DeepSeek Harness 和 Antigravity 的收尾检查入口接入，通用客户端经桥接脚本接入时同样发送，`client` 记为 `generic`。
 Agent 仍能自行继续的拦截决定不会触发通知，同一会话重复出现相同提示时使用原有的收尾状态抑制重复发送。
-提问通知走实时拦截入口：提问工具返回前回合没有结束，Stop 钩子不会触发，所以实时拦截放行后在同一条路径上识别提问。
-识别只认工具名带提问含义（例如 `AskUserQuestion`、`request_user_input`，或 MCP 工具名里的 `ask`、`question`、`clarify`）且载荷带问题正文的调用，识别不出来的一律不发。
-Claude Code 的实时拦截匹配范围因此包含 `AskUserQuestion` 与 `mcp__.*`；`--take-over` 接管时同样只影响 harness 自己的条目。
+`AskUserQuestion`、`request_user_input` 等工具会等到用户回答才返回，因此在 `PreToolUse` 放行后发送提问通知。
+提问识别要求工具名带提问含义（例如 MCP 工具名里的 `ask`、`question`、`clarify`），且载荷包含问题正文。
+Claude Desktop 的 `mcp__ccd_turn__wrap_up` 会先展示下一步卡片，因此在 `PostToolUse` 确认卡片已展示后才用本次成功调用的正文和选项发送通知。
+失败的调用和未展示卡片的结果不触发提问通知，同一工具调用的展示回执重放也会去重。
+已有 Claude 项目升级后，通过任务分支运行 `harness install` 更新项目钩子，配置生效后重启正在运行的会话。
+`harness doctor` 会显示 Claude Desktop 提问回执是否接入。
 同一次放行的多个分支合为一条消息，独立会话各自发送。
 远程交付已就绪后等待平台合并、重复提交同一已就绪目标，以及 `merge --dry-run` 均不触发通知。
 客户端异常退出而未执行 Stop 钩子时可能漏掉待人工提醒。
