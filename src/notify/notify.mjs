@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { mainWorktreeRoot } from "../lib/git.mjs";
 import { redact } from "../lib/redact.mjs";
 
@@ -98,8 +98,8 @@ function itemText(item) {
   return [safeText(item.branch), safeText(item.text)].filter(Boolean).join("：");
 }
 
-// 通知面向人阅读，保留发送进程的本机时区和偏移，避免把本地时间显示成 UTC。
-export function formatLocalIso(date = new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+// 通知面向人阅读，使用发送进程的本机时区，省略毫秒和偏移。
+export function formatLocalTime(date = new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
     calendar: "iso8601",
@@ -110,16 +110,26 @@ export function formatLocalIso(date = new Date(), timeZone = Intl.DateTimeFormat
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    fractionalSecondDigits: 3,
     hourCycle: "h23",
-    timeZoneName: "longOffset",
   }).formatToParts(date);
   const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  const offset = fields.timeZoneName === "GMT" ? "+00:00" : fields.timeZoneName.replace(/^GMT/, "");
-  return `${fields.year}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}:${fields.second}.${fields.fractionalSecond}${offset}`;
+  return `${fields.year}-${fields.month}-${fields.day} ${fields.hour}:${fields.minute}:${fields.second}`;
 }
 
-export function buildMessage({ kind, project, client, branch, session, items = [], at = formatLocalIso() }) {
+function sessionLabel({ cwd, client, session, env, home }) {
+  if (client !== "claude" || !cwd || typeof session !== "string" || !/^[A-Za-z0-9._-]+$/.test(session)) return session;
+  try {
+    const configDir = env.CLAUDE_CONFIG_DIR || join(home ?? homedir(), ".claude");
+    const projectDir = resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
+    const file = join(configDir, "projects", projectDir, session, "custom-title.json");
+    const title = JSON.parse(readFileSync(file, "utf8"))?.customTitle;
+    return typeof title === "string" && title.trim() ? title.trim() : session;
+  } catch {
+    return session;
+  }
+}
+
+export function buildMessage({ kind, project, client, branch, session, items = [], at = formatLocalTime() }) {
   const title = `[harness] ${KIND_TITLES[kind]}`;
   const safeProject = truncate(safeText(project || "未知项目"), 100);
   const safeClient = truncate(safeText(client), 40);
@@ -228,7 +238,8 @@ export async function notifyBestEffort({ cwd, kind, items = [], client, session,
     } catch {
       project = basename(String(cwd || "未知项目"));
     }
-    const message = buildMessage({ kind, project, client, branch, session, items, at });
+    const label = sessionLabel({ cwd, client, session, env, home });
+    const message = buildMessage({ kind, project, client, branch, session: label, items, at });
     const results = await deliver(config, message, { fetchImpl });
     const failed = results.filter((item) => !item.ok);
     if (failed.length > 0) {

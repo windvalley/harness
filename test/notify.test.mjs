@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildMessage, deliver, formatLocalIso, loadNotifyConfig, notifyBestEffort, notifyFile } from "../src/notify/notify.mjs";
+import { buildMessage, deliver, formatLocalTime, loadNotifyConfig, notifyBestEffort, notifyFile } from "../src/notify/notify.mjs";
 
 const channels = [
   { name: "work", kind: "wecom", webhook: "https://notify.example.test/work" },
@@ -11,7 +11,7 @@ const channels = [
   { name: "custom", kind: "webhook", url: "https://notify.example.test/custom" },
 ];
 const config = { version: 1, enabled: true, channels };
-const message = buildMessage({ kind: "waiting", project: "demo", client: "codex", branch: "task/a", session: "session-1", items: ["等待授权"], at: "2026-12-05T12:00:00Z" });
+const message = buildMessage({ kind: "waiting", project: "demo", client: "codex", branch: "task/a", session: "session-1", items: ["等待授权"], at: "2026-12-05 12:00:00" });
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "harness-notify-test-"));
@@ -73,7 +73,7 @@ test("三种通道分别使用机器人载荷与通用事件载荷，并禁止 H
   assert.deepEqual(requests.map(({ url }) => url), channels.map((channel) => channel.webhook ?? channel.url));
   assert.deepEqual(requests[0].body, { msgtype: "markdown", markdown: { content: message.text } });
   assert.deepEqual(requests[1].body, { msg_type: "text", content: { text: message.text } });
-  assert.deepEqual(requests[2].body, { title: message.title, text: message.text, kind: "waiting", project: "demo", client: "codex", branch: "task/a", session: "session-1", at: "2026-12-05T12:00:00Z" });
+  assert.deepEqual(requests[2].body, { title: message.title, text: message.text, kind: "waiting", project: "demo", client: "codex", branch: "task/a", session: "session-1", at: "2026-12-05 12:00:00" });
   for (const request of requests) {
     assert.equal(request.method, "POST");
     assert.equal(request.headers["content-type"], "application/json");
@@ -136,11 +136,11 @@ test("禁用开关、禁用配置及缺失配置均不发请求", async (t) => {
   assert.equal(requests, 0);
 });
 
-test("通知时间使用本机时区并保留偏移", () => {
+test("通知时间使用本机时区并省略毫秒和偏移", () => {
   const instant = new Date("2026-12-06T11:36:50.740Z");
-  assert.equal(formatLocalIso(instant, "Asia/Shanghai"), "2026-12-06T19:36:50.740+08:00");
-  assert.equal(formatLocalIso(instant, "America/New_York"), "2026-12-06T06:36:50.740-05:00");
-  assert.match(buildMessage({ kind: "delivered", project: "demo" }).at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$/);
+  assert.equal(formatLocalTime(instant, "Asia/Shanghai"), "2026-12-06 19:36:50");
+  assert.equal(formatLocalTime(instant, "America/New_York"), "2026-12-06 06:36:50");
+  assert.match(buildMessage({ kind: "delivered", project: "demo" }).at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 });
 
 test("消息保留项目、客户端、分支和会话，截断长摘要并遮盖凭据和绝对路径", () => {

@@ -20,7 +20,7 @@
 
 <script src="assets/docs.js?v=acdbbf2b96" defer></script>
 </head>
-<body data-page="observability" data-index="d6ece3477b">
+<body data-page="observability" data-index="a95f12c3ee">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -79,7 +79,7 @@ harness dashboard --capture-health</code></pre></div>
     <h2 tabindex="-1" id="observability-notify">门禁与交付通知</h2>
     <p>离开终端时可通过企业微信、飞书或通用 HTTPS webhook 接收通知。在本机 <code>~/.config/harness/notify.json</code> 配置一次即可用于所有项目，默认关闭。</p>
     <p>Agent 提问等待回答、收尾检查放行等待人工处理、反复拦截后放行、本地合并完成或后续步骤失败，以及 PR/MR 首次就绪时发送。一次放行合并本会话的待办摘要，各通道并发，有至多两秒的请求预算。</p>
-    <p>通知只包含项目、能确定来源时的客户端标识、分支、会话标识、按本机时区记录的时间与简短事项，失败不影响门禁和命令退出码。通知不附带固定的恢复操作提示，具体恢复方式以对应客户端或本机门禁输出为准。通道载荷、开关及隐私边界见<a href="https://github.com/windvalley/harness/blob/main/docs/reference.md#门禁与交付通知">门禁与交付通知配置</a>。</p>
+    <p>通知只包含项目、能确定来源时的客户端标识、分支、会话名称（未设置名称时保留会话标识）、格式为 YYYY-MM-DD HH:mm:ss 的本机时间与简短事项，失败不影响门禁和命令退出码。通知不附带固定的恢复操作提示，具体恢复方式以对应客户端或本机门禁输出为准。通道载荷、开关及隐私边界见<a href="https://github.com/windvalley/harness/blob/main/docs/reference.md#门禁与交付通知">门禁与交付通知配置</a>。</p>
 
     <h2 tabindex="-1" id="observability-security">本机与隐私边界</h2>
     <ul>
