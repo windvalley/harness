@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { CONFIG, git, makeRepo, sh, write } from "./helpers.mjs";
+import { captureNotifications } from "./notify-shared.mjs";
 
 let repos = [];
 afterEach(() => {
@@ -21,7 +22,7 @@ const SESSION = "generic-session";
 function pendingTask(repo, branch = "task/generic") {
   const dir = join(realpathSync(repo.root), "..", branch.replace(/\//g, "-"));
   git(repo.root, "worktree", "add", "-q", "-b", branch, dir, "main");
-  assert.equal(call(repo, { kind: "write", path: join(dir, "src/a.js"), content: "a\n", cwd: repo.root, session_id: SESSION }).status, 0);
+  assert.equal(call(repo, { kind: "write", path: join(dir, "src/a.js"), content: "a\n", cwd: repo.root, session_id: SESSION, session_name: "通用发布检查" }).status, 0);
   write(dir, "src/a.js", "a\n");
   return dir;
 }
@@ -51,17 +52,22 @@ describe("通用客户端入口", () => {
 
   test("收尾检查：欠交付时退出码 2、原因在 stderr，拦满上限后放行并提示用户", () => {
     const repo = setup({ project: { ".harness/config.json": { ...CONFIG, stop: { idleBlocks: 1 } } } });
+    const requests = captureNotifications(repo);
     pendingTask(repo);
-    const blocked = call(repo, { session_id: SESSION, cwd: repo.root }, "--event", "stop");
+    const stopped = { session_id: SESSION, session_name: "通用发布检查", cwd: repo.root };
+    const blocked = call(repo, stopped, "--event", "stop");
     assert.equal(blocked.status, 2, "阻止结束用退出码 2，与 Kimi 等客户端的约定一致");
     assert.equal(blocked.stdout, "");
     assert.match(blocked.stderr, /收尾检查/);
     assert.match(blocked.stderr, /task\/generic/);
     assert.match(blocked.stderr, /下一步/);
-    const released = call(repo, { session_id: SESSION, cwd: repo.root }, "--event", "stop");
+    const released = call(repo, stopped, "--event", "stop");
     assert.equal(released.status, 0);
     assert.match(released.stdout, /会话没有交付就结束了/);
-    assert.equal(call(repo, { session_id: SESSION, cwd: repo.root }, "--event", "stop").stdout, "", "放行提示只给一次");
+    assert.equal(requests().length, 1);
+    assert.equal(requests()[0].session, "通用发布检查");
+    assert.doesNotMatch(requests()[0].text, /generic-session/);
+    assert.equal(call(repo, stopped, "--event", "stop").stdout, "", "放行提示只给一次");
   });
 
   test("收尾检查：没有推进过任务的会话、无效输入都静默放行", () => {

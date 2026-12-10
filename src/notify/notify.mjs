@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { mainWorktreeRoot } from "../lib/git.mjs";
 import { redact } from "../lib/redact.mjs";
+import { sessionLabel } from "./session.mjs";
 
 const DEFAULT_TIMEOUT_MS = 2000;
 const MAX_MESSAGE_LENGTH = 800;
@@ -116,19 +117,6 @@ export function formatLocalTime(date = new Date(), timeZone = Intl.DateTimeForma
   return `${fields.year}-${fields.month}-${fields.day} ${fields.hour}:${fields.minute}:${fields.second}`;
 }
 
-function sessionLabel({ cwd, client, session, env, home }) {
-  if (client !== "claude" || !cwd || typeof session !== "string" || !/^[A-Za-z0-9._-]+$/.test(session)) return session;
-  try {
-    const configDir = env.CLAUDE_CONFIG_DIR || join(home ?? homedir(), ".claude");
-    const projectDir = resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
-    const file = join(configDir, "projects", projectDir, session, "custom-title.json");
-    const title = JSON.parse(readFileSync(file, "utf8"))?.customTitle;
-    return typeof title === "string" && title.trim() ? title.trim() : session;
-  } catch {
-    return session;
-  }
-}
-
 export function buildMessage({ kind, project, client, branch, session, items = [], at = formatLocalTime() }) {
   const title = `[harness] ${KIND_TITLES[kind]}`;
   const safeProject = truncate(safeText(project || "未知项目"), 100);
@@ -226,7 +214,7 @@ function writeDiagnostic(text) {
 }
 
 /** 通知异常只在本机输出简短诊断，永远不向门禁或交付命令抛出错误。 */
-export async function notifyBestEffort({ cwd, kind, items = [], client, session, branch, at, env = process.env, home, fetchImpl = globalThis.fetch } = {}) {
+export async function notifyBestEffort({ cwd, kind, items = [], client, session, sessionName, branch, at, env = process.env, home, fetchImpl = globalThis.fetch, spawnImpl } = {}) {
   try {
     if (env.HARNESS_NOTIFY === "off") return;
     const config = loadNotifyConfig(notifyFile(env, home));
@@ -238,7 +226,7 @@ export async function notifyBestEffort({ cwd, kind, items = [], client, session,
     } catch {
       project = basename(String(cwd || "未知项目"));
     }
-    const label = sessionLabel({ cwd, client, session, env, home });
+    const label = sessionLabel({ cwd, client, session, sessionName, env, home, spawnImpl });
     const message = buildMessage({ kind, project, client, branch, session: label, items, at });
     const results = await deliver(config, message, { fetchImpl });
     const failed = results.filter((item) => !item.ok);

@@ -368,10 +368,10 @@ Agent 应结合诊断和当前客户端的实际调用给出证据，不能把�
 
 - `kind` 取 `shell`、`write`、`read`、`search`。
   `write` 一次改多个文件时可以用 `paths` 数组，任一被拒即拒。
-- 可选 `cwd`（工具调用所在目录，默认是钩子进程的目录）与 `session_id`。
+- 可选 `cwd`（工具调用所在目录，默认是钩子进程的目录）、`session_id` 与通知展示的 `session_name`。
 - 放行时退出码 0 且没有输出；拒绝时退出码 2，原因写在 stderr，应交给模型作为反馈。
 - 载荷不是 JSON、`kind` 不认识、缺必填字段时同样退出码 2，不会当作放行。
-- 收尾检查用 `--event stop`，载荷只需要 `session_id` 与 `cwd`：阻止结束时退出码 2、原因在 stderr，放行时退出码 0，第一次放行还会在 stdout 给一行提示。
+- 收尾检查用 `--event stop`，载荷需要 `session_id` 与 `cwd`，可另带 `session_name`：阻止结束时退出码 2、原因在 stderr，放行时退出码 0，第一次放行还会在 stdout 给一行提示。
   收尾检查是流程提醒，输入无效或自身出错时同样放行并提示，不把会话困住。
 - 钩子脚本应在本仓库的 `.harness/bin/harness` 上调用，这样跟随项目锁定的版本。
 
@@ -385,6 +385,7 @@ Kimi Code 2.0.2 的 `PreToolUse` 钩子可以接上通用入口，下面是实�
 
 - Kimi Code 的钩子只能写在用户级的 `~/.kimi-code/config.toml`，没有项目级配置，所以每台机器配一次，所有项目共用。
 - 钩子从 stdin 收到 JSON，用到的字段是 `tool_name`、`tool_input`、`cwd`、`session_id`。
+  客户端提供 `session_name` 时，桥接脚本原样转发，用于通知里的会话名称。
   Bash 的命令在 `tool_input.command`，Write 与 Read 的路径在 `tool_input.path`，Write 的内容在 `tool_input.content`。
 - 退出码 0 放行，2 拒绝，stderr 的内容会原样交给模型作为反馈。
 - Kimi Code 对退出码 2 以外的失败、超时和崩溃一律放行。
@@ -428,7 +429,7 @@ const entry = join(top.stdout.trim(), ".harness/bin/harness");
 if (!existsSync(entry)) process.exit(0);
 
 const result = spawnSync(entry, ["hook", "--client", "generic"], {
-  input: JSON.stringify({ ...call, cwd: event.cwd, session_id: event.session_id }),
+  input: JSON.stringify({ ...call, cwd: event.cwd, session_id: event.session_id, session_name: event.session_name }),
   encoding: "utf8",
   cwd: event.cwd,
 });
@@ -490,7 +491,7 @@ const entry = join(top.stdout.trim(), ".harness/bin/harness");
 if (!existsSync(entry)) release();
 
 const result = spawnSync(entry, ["hook", "--client", "generic", "--event", "stop"], {
-  input: JSON.stringify({ session_id: event.session_id, cwd: event.cwd }),
+  input: JSON.stringify({ session_id: event.session_id, session_name: event.session_name, cwd: event.cwd }),
   encoding: "utf8",
   cwd: event.cwd,
 });
@@ -2538,7 +2539,9 @@ Dashboard 启动时指定该选项只采样一次，不会在每次页面刷新�
 - `client` 是客户端的稳定标识，例如 `claude`、`codex`、`dsh`、`antigravity` 或 `generic`。
   Stop Hook 与提问通知直接取当前钩子的客户端；合并和提交命令没有客户端上下文，按会话记录反查最近还在同一任务分支上活动的客户端。
   查不到仍然在保留期内的会话记录时省略该字段，不会报错，也不影响交付。
-- `at` 使用发送进程所在机器的本地时区，以带时区偏移的 ISO 8601 格式记录，例如 `2026-12-06T19:36:50.740+08:00`。
+- `session` 优先显示会话名称：Claude Code、Codex、DeepSeek Harness 与 Antigravity 从各自的本地会话记录解析，通用客户端取载荷里的 `session_name`。
+  Antigravity 的摘要通过系统 `sqlite3` 只读查询；无法取得名称时保留会话标识。
+- `at` 使用发送进程所在机器的本地时区，格式为 `YYYY-MM-DD HH:mm:ss`，例如 `2026-12-06 19:36:50`。
 - 把 `enabled` 设为 `false` 可以关闭通知，省略时默认为开启。
 - `HARNESS_NOTIFY=off` 可以临时关闭当前进程的所有通知，也可以设置在客户端的运行环境中。
 - `timeoutMs` 默认 2000 毫秒，可在 1 到 2000 毫秒范围内缩短请求预算。

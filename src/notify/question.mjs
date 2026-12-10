@@ -87,7 +87,7 @@ function wrapUpShown(response) {
 }
 
 /** 尽力发送提问通知。识别失败、缺少会话标识、未接入项目或发送出错时直接返回。 */
-export async function notifyQuestion({ adapter, payload, event = "pre-tool-use", cwd, session, env = process.env, home, fetchImpl } = {}) {
+export async function notifyQuestion({ adapter, payload, event = "pre-tool-use", cwd, session, sessionName, env = process.env, home, fetchImpl } = {}) {
   try {
     const call = callOf(payload);
     if (!call) return;
@@ -119,7 +119,7 @@ export async function notifyQuestion({ adapter, payload, event = "pre-tool-use",
       toolUseId: postToolUse ? text(payload.tool_use_id) : null,
     })) return;
     const item = found.options.length > 0 ? `${found.text}（${found.options.join(" / ")}）` : found.text;
-    await notifyBestEffort({ cwd, kind: "question", items: [item], client: adapter?.name, branch, session, env, home, fetchImpl });
+    await notifyBestEffort({ cwd, kind: "question", items: [item], client: adapter?.name, branch, session, sessionName: sessionName ?? payload?.session_name, env, home, fetchImpl });
   } catch {
     // 通知尽力而为，失败不影响这次工具调用。
   }
