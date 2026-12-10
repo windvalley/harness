@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hook, setup } from "./stop-shared.mjs";
@@ -40,9 +40,15 @@ const QUESTION_INPUT = {
   ],
 };
 
-test("Claude Code 提问时发送一条待回答通知，同一问题重复出现不再发送", () => {
+test("Claude Code 提问通知显示会话名称，同一问题重复出现不再发送", () => {
   const repo = setup();
   const requests = captureNotifications(repo);
+  const configDir = join(repo.root, "..", "claude-config");
+  const projectDir = repo.root.replace(/[^A-Za-z0-9]/g, "-");
+  const sessionDir = join(configDir, "projects", projectDir, "session-ask");
+  mkdirSync(sessionDir, { recursive: true });
+  writeFileSync(join(sessionDir, "custom-title.json"), JSON.stringify({ customTitle: "批量授权设计" }));
+  repo.env.CLAUDE_CONFIG_DIR = configDir;
 
   const asked = ask(repo, "AskUserQuestion", QUESTION_INPUT);
   assert.equal(asked.status, 0, asked.stderr);
@@ -51,7 +57,10 @@ test("Claude Code 提问时发送一条待回答通知，同一问题重复出�
   assert.equal(notice.kind, "question");
   assert.equal(notice.project, repo.root.split("/").at(-1));
   assert.equal(notice.client, "claude");
-  assert.equal(notice.session, "session-ask");
+  assert.equal(notice.session, "批量授权设计");
+  assert.match(notice.text, /会话：批量授权设计/);
+  assert.doesNotMatch(notice.text, /session-ask/);
+  assert.match(notice.text, /时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\n/);
   assert.match(notice.text, /需要你回答/);
   assert.match(notice.text, /是否按建议给这四个脚本改名并同步全部引用？/);
   assert.match(notice.text, /按建议改名/);
@@ -67,6 +76,7 @@ test("问题内容或会话变化时重新通知，MCP 提问工具同样识别"
   const options = [{ label: "预发" }, { label: "生产" }];
   ask(repo, "mcp__other__ask_user", { question: "选择环境？", options });
   assert.equal(requests().length, 1);
+  assert.equal(requests()[0].session, "session-ask", "没有会话名称时保留会话标识");
   assert.match(requests()[0].text, /选择环境？/);
   assert.match(requests()[0].text, /预发/);
 
