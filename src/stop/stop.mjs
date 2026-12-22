@@ -277,6 +277,68 @@ export function formatReleaseNotice(owed, blocks, idle) {
   return `会话没有交付就结束了：${items}。收尾检查已连续拦截 ${blocks} 次仍没有进展，本次放行${fallback}。发送“继续”即可让 Agent 接着做。`;
 }
 
+function humanLine({ branch, text }) {
+  return `${branch}：${text}`;
+}
+
+function legacyCovers(legacyNotice, item) {
+  const line = humanLine(item);
+  return legacyNotice === line || legacyNotice.startsWith(`${line}；`) || legacyNotice.endsWith(`；${line}`) || legacyNotice.includes(`；${line}；`);
+}
+
+function readHumanMap(value) {
+  const map = {};
+  let changed = false;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [branch, text] of Object.entries(value)) {
+      if (typeof branch === "string" && typeof text === "string") map[branch] = text;
+      else changed = true;
+    }
+  } else if (value !== undefined) {
+    changed = true;
+  }
+  return { map, changed };
+}
+
+function analyzeStop({ project, root, state, onError }) {
+  const escalations = listEscalations(root, "open");
+  const worktrees = new Map(worktreeEntries(root).map((entry) => [entry.branch, entry.path]));
+  const sessionBranches = new Set(state?.branches && typeof state.branches === "object" && !Array.isArray(state.branches) ? Object.keys(state.branches) : []);
+  const results = [...sessionBranches]
+    .map((branch) => {
+      try {
+        return owedBy({ project, root, branch, escalations, worktrees, sessionBranches });
+      } catch (error) {
+        // 判断不了的分支不困住会话，同时保留诊断并继续核对其他任务。
+        if (typeof onError === "function") onError(branch, error);
+        return null;
+      }
+    })
+    .filter(Boolean);
+  return { worktrees, results };
+}
+
+function stopHuman(results) {
+  return results.filter((item) => item.human).map(({ branch, human: text, summary }) => ({ branch, text, ...(summary && { summary }) }));
+}
+
+/** 只读返回尚未提示过的待人工事项，供 Claude Desktop 的 wrap_up 提问通知一并展示并记为已提示。 */
+export function unnotifiedHuman({ project, root, client, session }) {
+  if (!project || !root || !session) return [];
+  const state = readSession(root, { client, session });
+  if (!state) return [];
+  const { results } = analyzeStop({ project, root, state });
+  const human = stopHuman(results);
+  const notified = readHumanMap(state.notifiedHuman).map;
+  const covered = readHumanMap(state.questionCovered).map;
+  const legacyNotice = typeof state.lastNotice === "string" ? state.lastNotice : null;
+  return human.filter((item) =>
+    notified[item.branch] !== item.text &&
+    covered[item.branch] !== item.text &&
+    !(legacyNotice !== null && legacyCovers(legacyNotice, item)),
+  );
+}
+
 /**
  * 客户端的 Stop 事件调用。返回 { decision: "allow" | "block", reason }。
  * 同一会话的进展指纹不变时，最多拦截 stop.idleBlocks 次（缺省 3），之后放行并在账本记 stop.unresolved，避免把会话困在循环里；
@@ -289,48 +351,106 @@ export function stopCheck({ cwd, client, session }) {
   const state = readSession(root, { client, session });
   if (!state) return { decision: "allow", human: [] };
 
-  const escalations = listEscalations(root, "open");
-  const worktrees = new Map(worktreeEntries(root).map((entry) => [entry.branch, entry.path]));
-  const sessionBranches = new Set(Object.keys(state.branches));
-  const results = [...sessionBranches]
-    .map((branch) => {
-      try {
-        return owedBy({ project, root, branch, escalations, worktrees, sessionBranches });
-      } catch (error) {
-        // 判断不了的分支不困住会话，同时保留诊断并继续核对其他任务。
-        appendLedger(root, { event: "stop.error", branch, error: bindingProblem(root, error), client });
-        return null;
-      }
-    })
-    .filter(Boolean);
+  const { worktrees, results } = analyzeStop({
+    project,
+    root,
+    state,
+    onError: (branch, error) => appendLedger(root, { event: "stop.error", branch, error: bindingProblem(root, error), client }),
+  });
   const owed = results.filter((item) => !item.human);
-  const human = results.filter((item) => item.human).map(({ branch, human: text, summary }) => ({ branch, text, ...(summary && { summary }) }));
-  const humanText = human.map(({ branch, text }) => `${branch}：${text}`);
-  const text = humanText.join("；");
-  const humanNotice = human.length > 0 && state.lastNotice !== text ? `${text}。` : undefined;
-  // 要人处理的问题消除后忘掉上一条提示，同一问题再出现时重新提示。
-  if (human.length === 0 && state.lastNotice !== undefined) {
+  const human = stopHuman(results);
+
+  let stateChanged = false;
+  // 旧版记录只有整段 lastNotice；迁移为按分支记录已提示事项，避免部分事项变化后重复发送未变化的事项。
+  const legacyNotice = typeof state.lastNotice === "string" ? state.lastNotice : null;
+  if (Object.hasOwn(state, "lastNotice")) {
     delete state.lastNotice;
-    saveSession(root, state);
+    stateChanged = true;
   }
-  if (owed.length === 0) {
-    // 只差人来处理时放行；同一条提示只给一次，不在每次结束时重复。
-    if (state.lastBlock || humanNotice) {
-      delete state.lastBlock;
-      if (humanNotice) state.lastNotice = text;
-      saveSession(root, state);
+  const storedNotified = readHumanMap(state.notifiedHuman);
+  const storedCovered = readHumanMap(state.questionCovered);
+  const notified = storedNotified.map;
+  const covered = storedCovered.map;
+  let notifiedChanged = storedNotified.changed;
+  let coveredChanged = storedCovered.changed;
+  const currentHuman = new Map(human.map((item) => [item.branch, item.text]));
+  // 要人处理的问题消除或内容变化后忘掉对应已提示记录，同一问题再出现时重新提示。
+  const pruneHumanMap = (map) => {
+    let changed = false;
+    for (const [branch, itemText] of Object.entries(map)) {
+      if (currentHuman.get(branch) !== itemText) {
+        delete map[branch];
+        changed = true;
+      }
     }
-    return { decision: "allow", owed, notice: humanNotice, human };
+    return changed;
+  };
+  notifiedChanged = pruneHumanMap(notified) || notifiedChanged;
+  coveredChanged = pruneHumanMap(covered) || coveredChanged;
+  if (legacyNotice !== null && human.length > 0) {
+    for (const item of human) {
+      if (legacyCovers(legacyNotice, item) && notified[item.branch] !== item.text) {
+        notified[item.branch] = item.text;
+        notifiedChanged = true;
+      }
+    }
+  }
+  for (const [branch, itemText] of Object.entries(covered)) {
+    if (notified[branch] !== itemText) {
+      notified[branch] = itemText;
+      notifiedChanged = true;
+    }
+  }
+  const fresh = human.filter((item) => notified[item.branch] !== item.text);
+  const visible = human.filter((item) => covered[item.branch] !== item.text);
+  const freshText = fresh.map(humanLine);
+  const visibleText = visible.map(humanLine);
+  const freshNotice = fresh.length > 0 ? `${freshText.join("；")}。` : undefined;
+  const syncHumanMaps = () => {
+    if (coveredChanged) {
+      if (Object.keys(covered).length > 0) state.questionCovered = covered;
+      else delete state.questionCovered;
+      stateChanged = true;
+    }
+    if (notifiedChanged) {
+      if (Object.keys(notified).length > 0) state.notifiedHuman = notified;
+      else delete state.notifiedHuman;
+      stateChanged = true;
+    }
+  };
+  const markFreshNotified = () => {
+    for (const item of fresh) {
+      if (notified[item.branch] !== item.text) {
+        notified[item.branch] = item.text;
+        notifiedChanged = true;
+      }
+    }
+  };
+  if (owed.length === 0) {
+    // 只差人来处理时放行；每条提示只给一次，不在每次结束时重复。
+    if (state.lastBlock) {
+      delete state.lastBlock;
+      stateChanged = true;
+    }
+    if (fresh.length > 0) markFreshNotified();
+    syncHumanMaps();
+    if (stateChanged) saveSession(root, state);
+    return {
+      decision: "allow",
+      owed,
+      notice: freshNotice,
+      human,
+      notifyHuman: fresh,
+    };
   }
 
   const print = fingerprint(owed, worktrees);
   if (state.lastBlock?.fingerprint === print) {
     if (state.lastBlock.unresolved) {
-      if (humanNotice) {
-        state.lastNotice = text;
-        saveSession(root, state);
-      }
-      return { decision: "allow", owed, unresolved: true, notice: humanNotice, human };
+      if (fresh.length > 0) markFreshNotified();
+      syncHumanMaps();
+      if (stateChanged) saveSession(root, state);
+      return { decision: "allow", owed, unresolved: true, notice: freshNotice, human, notifyHuman: visible };
     }
     // 旧版会话记录没有 blocks，或记录被改坏时，当作已经拦过一次。
     const recorded = state.lastBlock.blocks;
@@ -338,23 +458,33 @@ export function stopCheck({ cwd, client, session }) {
     const idle = idleBlocksSetting(project.config);
     if (blocks < idle.limit) {
       state.lastBlock.blocks = blocks + 1;
+      syncHumanMaps();
       saveSession(root, state);
       appendLedger(root, { event: "stop.block", branches: owed.map((item) => item.branch), client });
-      return { decision: "block", reason: formatStopReason(owed, humanText), owed, human };
+      return { decision: "block", reason: formatStopReason(owed, visibleText), owed, human };
     }
     for (const { branch, status, missing } of owed) {
       appendLedger(root, { event: "stop.unresolved", branch, head: status.branchCommit, missing, blocks, client });
     }
     state.lastBlock.unresolved = true;
-    if (humanNotice) state.lastNotice = text;
+    if (fresh.length > 0) markFreshNotified();
+    syncHumanMaps();
     saveSession(root, state);
-    return { decision: "allow", owed, unresolved: true, notice: formatReleaseNotice(owed, blocks, idle), human };
+    return {
+      decision: "allow",
+      owed,
+      unresolved: true,
+      notice: formatReleaseNotice(owed, blocks, idle),
+      human,
+      notifyHuman: visible,
+    };
   }
 
   state.lastBlock = { fingerprint: print, at: new Date().toISOString(), blocks: 1 };
+  syncHumanMaps();
   saveSession(root, state);
   appendLedger(root, { event: "stop.block", branches: owed.map((item) => item.branch), client });
-  return { decision: "block", reason: formatStopReason(owed, humanText), owed, human };
+  return { decision: "block", reason: formatStopReason(owed, visibleText), owed, human };
 }
 
 /** Stop 放行且确实需要人处理时发送通知，通知异常不能影响钩子结果。 */
@@ -364,7 +494,7 @@ export async function afterStop(outcome, { cwd, client, session, sessionName, en
     const { notifyBestEffort } = await import("../notify/notify.mjs");
     // 本机提示可能带文件路径、阶段标题和执行细节，外发时优先使用专门的简短摘要。
     const items = [
-      ...(outcome.human ?? []).map(({ branch, text, summary }) => ({ branch, text: summary ?? text })),
+      ...(Array.isArray(outcome.notifyHuman) ? outcome.notifyHuman : outcome.human ?? []).map(({ branch, text, summary }) => ({ branch, text: summary ?? text })),
       ...(outcome.unresolved
         ? (outcome.owed ?? []).map(({ branch, missing, summary }) => ({ branch, text: summary ?? missing }))
         : []),

@@ -213,13 +213,13 @@ function writeDiagnostic(text) {
   process.stderr.write(`[harness] 通知未发送: ${text}\n`);
 }
 
-/** 通知异常只在本机输出简短诊断，永远不向门禁或交付命令抛出错误。 */
+/** 通知异常只在本机输出简短诊断，永远不向门禁或交付命令抛出错误；返回是否至少送达一个通道。 */
 export async function notifyBestEffort({ cwd, kind, items = [], client, session, sessionName, branch, at, env = process.env, home, fetchImpl = globalThis.fetch, spawnImpl } = {}) {
   try {
-    if (env.HARNESS_NOTIFY === "off") return;
+    if (env.HARNESS_NOTIFY === "off") return false;
     const config = loadNotifyConfig(notifyFile(env, home));
     if (config.problem) writeDiagnostic(config.problem);
-    if (!config.enabled) return;
+    if (!config.enabled) return false;
     let project;
     try {
       project = basename(mainWorktreeRoot(cwd));
@@ -234,11 +234,13 @@ export async function notifyBestEffort({ cwd, kind, items = [], client, session,
       const reasons = [...new Set(failed.map((item) => item.error))].join("、");
       writeDiagnostic(`${failed.length}/${results.length} 个通道失败（${reasons}）`);
     }
+    return results.some((item) => item.ok);
   } catch {
     try {
       writeDiagnostic("通知处理失败");
     } catch {
       // 连诊断输出失败也不影响门禁或交付。
     }
+    return false;
   }
 }
