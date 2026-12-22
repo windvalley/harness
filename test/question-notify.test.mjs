@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hook, setup } from "./stop-shared.mjs";
+import { agentCommit, hook, linkedTask, setup } from "./stop-shared.mjs";
 import { captureNotifications } from "./notify-shared.mjs";
 import { sh } from "./helpers.mjs";
 
@@ -57,6 +58,7 @@ test("Claude Code 提问通知显示会话名称，同一问题重复出现不�
   assert.equal(notice.kind, "question");
   assert.equal(notice.project, repo.root.split("/").at(-1));
   assert.equal(notice.client, "claude");
+  assert.equal(notice.branch, "main", "没有任务分支记录时保留 Hook 当前分支");
   assert.equal(notice.session, "批量授权设计");
   assert.match(notice.text, /会话：批量授权设计/);
   assert.doesNotMatch(notice.text, /session-ask/);
@@ -67,6 +69,40 @@ test("Claude Code 提问通知显示会话名称，同一问题重复出现不�
 
   ask(repo, "AskUserQuestion", QUESTION_INPUT);
   assert.equal(requests().length, 1, "同一问题重复调用不再通知");
+});
+
+test("普通提问工具按正文或选项提到的任务分支归因，没有提及时取最近活动分支", () => {
+  const repo = setup();
+  const requests = captureNotifications(repo);
+  agentCommit(repo, linkedTask(repo, "feat/login"), { "src/login.js": "export const login = 1;\n" });
+  agentCommit(repo, linkedTask(repo, "feat/signup"), { "src/signup.js": "export const signup = 1;\n" });
+  const session = "session-1";
+  const file = join(repo.env.HARNESS_DATA_DIR, "sessions", `${createHash("sha256").update(`claude:${session}`).digest("hex").slice(0, 32)}.json`);
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  state.branches["feat/login"].last = "2020-01-01T00:00:00.000Z";
+  state.branches["feat/signup"].last = new Date(Date.now() - 1000).toISOString();
+  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`);
+
+  ask(repo, "AskUserQuestion", { question: "是否继续 feat/login？", options: [{ label: "继续" }] }, session);
+  assert.equal(requests().length, 1);
+  assert.equal(requests()[0].branch, "feat/login", "正文提到的分支优先于最近活动分支");
+  ask(repo, "AskUserQuestion", { question: "选择下一步？", options: [{ label: "处理 feat/login" }, { label: "暂缓" }] }, session);
+  assert.equal(requests().length, 2);
+  assert.equal(requests()[1].branch, "feat/login", "选项里提到的分支同样用来归因");
+  ask(repo, "AskUserQuestion", { question: "现在继续吗？", options: [{ label: "继续" }] }, session);
+  assert.equal(requests().length, 3);
+  assert.equal(requests()[2].branch, "feat/signup", "没有提到分支时取最近活动的任务分支");
+  ask(repo, "AskUserQuestion", { question: "同时核对 feat/login 和 feat/signup 吗？", options: [{ label: "核对" }] }, session);
+  assert.equal(requests().length, 4);
+  assert.equal(requests()[3].branch, "feat/signup、feat/login", "多个提到的分支用顿号并列");
+  ask(repo, "AskUserQuestion", { question: "是否运行 harness verify --branch=feat/login？", options: [{ label: "运行" }] }, session);
+  assert.equal(requests().length, 5);
+  assert.equal(requests()[4].branch, "feat/login", "--branch= 后的完整分支名也能归因");
+  repo.branch("fix/api", { "src/api.js": "export const api = 1;\n" });
+  repo.branch("feat/fix/api", { "src/feat-api.js": "export const featApi = 1;\n" });
+  ask(repo, "AskUserQuestion", { question: "是否运行 harness verify --branch=feat/fix/api？", options: [{ label: "运行" }] }, session);
+  assert.equal(requests().length, 6);
+  assert.equal(requests()[5].branch, "feat/fix/api", "正文提到的本地分支即使不在会话记录中也能归因，且优先匹配更长分支名");
 });
 
 test("问题内容或会话变化时重新通知，MCP 提问工具同样识别", () => {

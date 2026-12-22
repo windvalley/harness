@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { locatePath } from "../lib/git.mjs";
+import { git, locatePath, refExists } from "../lib/git.mjs";
 import { dataDir, existingDataDir, readLedger } from "../lib/store.mjs";
 import { locateSegments } from "../policy/engine.mjs";
 
@@ -14,7 +14,7 @@ const PREVIEW_FLAG = /\s--(?:plan|dry-run)\b/;
 const BRANCH_FLAG = /\s--branch(?:=|\s+)("[^"]+"|'[^']+'|[^\s;&|]+)/;
 // 会话记录保留的天数，过期的在新会话写入时顺带清掉。
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-// 分支活动时间的最短刷新间隔；每次工具调用都写文件不划算，十分钟对交付归因已经足够。
+// 分支活动时间的最短刷新间隔；同一分支十分钟内的重复调用不重复写文件，切回其他分支时立即刷新。
 const LAST_REFRESH_MS = 10 * 60 * 1000;
 // 允许的时钟偏差；比当前时间还晚这么多的记录视为不可信，不参与推断。
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -100,7 +100,7 @@ function pruneSessions(root) {
 /**
  * 记下会话涉及的任务分支。
  * since 只在该分支首次出现时写入；last 随活动刷新，交付通知按它判断哪个会话最近还在推进该分支。
- * 刷新按分支节流，十分钟内的重复调用不再写文件，避免每次工具调用都落盘。
+ * 同一分支十分钟内的重复调用不再写文件；切回其他分支时立即刷新 last，保证最近活动时间可用来归因。
  */
 export function noteSession(root, { client, session, branches }) {
   if (!session || branches.length === 0) return;
@@ -115,12 +115,14 @@ export function noteSession(root, { client, session, branches }) {
     const touched = state.branches[branch];
     if (!touched) {
       state.branches[branch] = { since: at, last: at };
+      state.lastBranch = branch;
       changed = true;
       continue;
     }
     const last = Date.parse(touched.last ?? "");
-    if (!Number.isFinite(last) || now - last >= LAST_REFRESH_MS) {
+    if (!Number.isFinite(last) || now - last >= LAST_REFRESH_MS || state.lastBranch !== branch) {
       touched.last = at;
+      state.lastBranch = branch;
       changed = true;
     }
   }
@@ -139,6 +141,38 @@ function claimQuestionToolUse(root, { client, session, toolUseId }) {
   } catch (error) {
     if (error.code === "EEXIST") return false;
     throw error;
+  }
+}
+
+// 工具调用涉及的任务分支，按最近活动时间倒序；旧记录缺少 last 时退回 since；没有记录或读取失败时返回空数组。
+export function sessionTaskBranches(root, { client, session }) {
+  if (!session) return [];
+  try {
+    const state = readSession(root, { client, session });
+    if (!state?.branches || typeof state.branches !== "object" || Array.isArray(state.branches)) return [];
+    const now = Date.now();
+    return Object.entries(state.branches)
+      .filter(([branch]) => taskBranch(branch) && refExists(root, `refs/heads/${branch}`))
+      .map(([branch, touched], index) => {
+        const at = Date.parse(touched?.last ?? touched?.since ?? "");
+        const trusted = Number.isFinite(at) && at <= now + CLOCK_SKEW_MS ? at : Number.NEGATIVE_INFINITY;
+        return { branch, index, at: trusted };
+      })
+      .sort((left, right) => right.at - left.at || left.index - right.index)
+      .map(({ branch }) => branch);
+  } catch {
+    return [];
+  }
+}
+
+/** 本地任务分支名称，供提问正文明确提到分支但会话尚未记录时归因使用；读取失败时返回空数组。 */
+export function localTaskBranches(root) {
+  try {
+    const result = git(root, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+    if (result.status !== 0) return [];
+    return result.stdout.split("\n").map((branch) => branch.trim()).filter((branch) => taskBranch(branch)).sort();
+  } catch {
+    return [];
   }
 }
 
@@ -162,6 +196,28 @@ export function noteQuestion(root, { client, session, fingerprint, toolUseId }) 
     return true;
   }
   return true;
+}
+
+/** 提问通知实际送达后，把随通知一并列出的待人工事项记为已提示；记录失败时后续 Stop 最多多提醒一次。 */
+export function noteQuestionHuman(root, { client, session, human }) {
+  if (!session || !Array.isArray(human) || human.length === 0) return;
+  try {
+    const state = readSession(root, { client, session });
+    if (!state) return;
+    const covered = human.filter((item) => item && typeof item.branch === "string" && item.branch && typeof item.text === "string" && item.text);
+    if (covered.length === 0) return;
+    const notified = { ...(state.notifiedHuman && typeof state.notifiedHuman === "object" && !Array.isArray(state.notifiedHuman) ? state.notifiedHuman : {}) };
+    const questionCovered = { ...(state.questionCovered && typeof state.questionCovered === "object" && !Array.isArray(state.questionCovered) ? state.questionCovered : {}) };
+    for (const item of covered) {
+      notified[item.branch] = item.text;
+      questionCovered[item.branch] = item.text;
+    }
+    state.notifiedHuman = notified;
+    state.questionCovered = questionCovered;
+    saveSession(root, state);
+  } catch {
+    // 记录失败不改变已发出的通知结果。
+  }
 }
 
 /** 收尾检查放行过的“没有上报阻塞就结束”：只认针对分支当前顶端的最后一次，分支之后有新提交就不再提示。 */

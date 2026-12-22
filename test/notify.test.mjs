@@ -128,7 +128,7 @@ test("禁用开关、禁用配置及缺失配置均不发请求", async (t) => {
   const { file, write } = fixture(t);
   let requests = 0;
   const options = { cwd: "/unused", kind: "waiting", env: { HARNESS_NOTIFY_FILE: file }, fetchImpl: async () => { requests++; } };
-  assert.equal(await notifyBestEffort(options), undefined);
+  assert.equal(await notifyBestEffort(options), false);
   write({ ...config, enabled: false });
   await notifyBestEffort(options);
   write(config);
