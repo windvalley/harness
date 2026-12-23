@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -180,6 +180,33 @@ test("五类客户端都显示会话名称，元数据不可用时保留会话�
     spawnImpl: () => ({ status: 1, stdout: "" }),
   });
   assert.equal(messages.at(-1).session, "session-1");
+});
+
+test("Claude 会话标题在 cwd 目录找不到时按会话标识查找，取最近修改的有效标题", async (t) => {
+  const { dir, file, write } = fixture(t);
+  write({ ...config, channels: [channels[2]] });
+  const home = join(dir, "home");
+  const writeTitle = (project, value, at) => {
+    const path = join(home, ".claude/projects", project, "session-2/custom-title.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, value);
+    utimesSync(path, at, at);
+  };
+  writeTitle("project-old", JSON.stringify({ customTitle: "旧会话标题" }), new Date("2026-12-01T00:00:00Z"));
+  writeTitle("project-new", JSON.stringify({ customTitle: "新会话标题" }), new Date("2026-12-02T00:00:00Z"));
+  writeTitle("project-broken", "{", new Date("2026-12-03T00:00:00Z"));
+  const messages = [];
+  await notifyBestEffort({
+    cwd: dir, kind: "question", client: "claude", session: "session-2", items: ["继续吗？"],
+    home, env: { HARNESS_NOTIFY_FILE: file },
+    fetchImpl: async (_url, request) => {
+      messages.push(JSON.parse(request.body));
+      return new Response(null, { status: 204 });
+    },
+  });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].session, "新会话标题");
+  assert.match(messages[0].text, /会话：新会话标题/);
 });
 
 test("通知时间使用本机时区并省略毫秒和偏移", () => {

@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { mainWorktreeRoot } from "../src/lib/git.mjs";
 import { sessionForBranch } from "../src/stop/session.mjs";
-import { CONFIG } from "./helpers.mjs";
+import { CONFIG, writeReview } from "./helpers.mjs";
 import { GITHUB, fakePlatform, output, setup, task, withRemote } from "./delivery-shared.mjs";
 import { captureNotifications } from "./notify-shared.mjs";
-import { hook } from "./stop-shared.mjs";
+import { agentCommit, hook, linkedTask } from "./stop-shared.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -175,6 +175,31 @@ test("merge 交付通知按会话记录带上客户端与会话名称", () => {
   assert.match(notice.text, /客户端：claude/);
   assert.match(notice.text, /会话：交付会话名称/);
   assert.doesNotMatch(notice.text, /merge-client/);
+});
+
+test("merge 交付通知从会话所在 Linked Worktree 读取会话名称", () => {
+  const repo = setup();
+  const requests = captureNotifications(repo);
+  const taskDir = linkedTask(repo, "task/a");
+  const configDir = join(repo.root, "..", "claude-config-worktree");
+  // 会话从 Linked Worktree 启动，Claude 按该目录编码存放标题；合并通知仍以主 Worktree 路径为 cwd。
+  const projectDir = taskDir.replace(/[^A-Za-z0-9]/g, "-");
+  const sessionDir = join(configDir, "projects", projectDir, "session-1");
+  mkdirSync(sessionDir, { recursive: true });
+  writeFileSync(join(sessionDir, "custom-title.json"), JSON.stringify({ customTitle: "Worktree 会话名称" }));
+  repo.env.CLAUDE_CONFIG_DIR = configDir;
+  const head = agentCommit(repo, taskDir, { "src/a.js": "a\n" });
+  writeReview(repo, head, "approve");
+
+  const merged = repo.cli("merge", "--branch", "task/a");
+  assert.equal(merged.status, 0, output(merged));
+  assert.equal(requests().length, 1);
+  const [notice] = requests();
+  assert.equal(notice.kind, "delivered");
+  assert.equal(notice.client, "claude");
+  assert.equal(notice.session, "Worktree 会话名称");
+  assert.match(notice.text, /会话：Worktree 会话名称/);
+  assert.doesNotMatch(notice.text, /session-1/);
 });
 
 test("没有会话记录时 merge 通知不带客户端与会话字段", () => {
