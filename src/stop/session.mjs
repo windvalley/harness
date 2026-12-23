@@ -228,14 +228,15 @@ export function unresolvedStop(root, branch, head) {
   return last && last.head === head ? last : null;
 }
 
-// 交付命令由 Agent 执行，进程里没有客户端上下文；会话记录已按分支记下客户端，可据此反查。
+// 交付命令由 Agent 执行，进程里没有客户端与会话上下文；会话记录已按分支记下客户端和会话标识，可据此反查。
 // 适配器标识都是小写字母开头的小写标识，形状不符的记录不参与推断。
 const CLIENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /**
- * 最近还在该任务分支上活动的会话所用的客户端标识。
+ * 最近还在该任务分支上活动的会话所用的客户端标识与会话标识。
  * 按 last（旧记录没有时退回 since）取最近的一条；超过保留期或时间戳来自未来的记录不参与推断。
- * 查询只读：数据目录或会话目录不存在、不可读时直接返回 null，不创建它们，通知省略该字段。
+ * 记录缺少可用的会话标识时 session 为 null，客户端仍照常返回，通知只省略会话字段。
+ * 查询只读：数据目录或会话目录不存在、不可读时直接返回 null，不创建它们，通知省略对应字段。
  */
 export function sessionForBranch(root, branch) {
   const name = taskBranch(String(branch ?? "").trim());
@@ -264,10 +265,11 @@ export function sessionForBranch(root, branch) {
       if (now - at > SESSION_TTL_MS) continue;
       if (best && at <= best.at) continue;
       if (typeof state.client !== "string" || !CLIENT_NAME.test(state.client)) continue;
-      best = { at, client: state.client };
+      const session = typeof state.session === "string" && state.session.trim() ? state.session : null;
+      best = { at, client: state.client, session };
     } catch {
       // 损坏或并发清理中的记录不参与推断。
     }
   }
-  return best?.client ?? null;
+  return best ? { client: best.client, session: best.session } : null;
 }
